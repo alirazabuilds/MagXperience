@@ -331,3 +331,6 @@ body.night .linkpeek canvas{filter:brightness(.82) sepia(.25)}
 #toc.paper .art.sub b{font-weight:450;font-size:13.5px;color:var(--ink)}
 .lcard.paper .lcov{box-shadow:0 1px 3px rgba(27,27,31,.18),0 0 0 1px rgba(27,27,31,.05)}
 #toc.paper .art.sub.d2{padding-left:46px}#toc.paper .art.sub.d2 b{font-size:13px;color:var(--mute)}
+.laddlinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.laddlinks .lbtn{flex:1 1 auto;white-space:nowrap;font-size:12.5px;padding:6px 10px}
+.lcard.add .lconfirm{position:static;aspect-ratio:auto;margin-top:10px}

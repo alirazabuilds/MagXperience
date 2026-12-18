@@ -426,7 +426,51 @@ function addCard() {
   const box = el('div', 'lcov ladd');
   box.innerHTML = `<div class="laddin">${svg('M12 5v14M5 12h14')}<b>Add a ${noun}</b><span>Drop PDFs here or click to choose. You can add several at once.</span></div>`;
   b.appendChild(box); c.appendChild(b);
+  // or from a web address (arXiv and other sites that allow it)
+  const links = el('div', 'laddlinks');
+  const lk = el('button', 'lbtn', 'Add from a link…'); lk.dataset.act = 'link'; links.appendChild(lk);
+  if (shelf === 'paper') { const sp = el('button', 'lbtn', 'Try 3 sample papers'); sp.dataset.act = 'samples'; sp.title = 'Attention Is All You Need, RAG and ResNet, from arXiv'; links.appendChild(sp); }
+  c.appendChild(links);
+  if (linkOpen) {
+    const f = el('form', 'lconfirm'); f.setAttribute('aria-label', 'Add from a link');
+    f.appendChild(el('p', null, 'Paste a link to a PDF, or an arXiv page'));
+    const inp = el('input', 'lname'); inp.type = 'url'; inp.placeholder = 'https://arxiv.org/abs/1706.03762'; f.appendChild(inp);
+    const row = el('div', 'lrow');
+    const no = el('button', 'lbtn', 'Cancel'); no.type = 'button'; no.dataset.act = 'link-cancel';
+    const yes = el('button', 'lbtn primary', 'Add'); yes.type = 'submit';
+    row.append(no, yes); f.appendChild(row);
+    f.addEventListener('submit', ev => { ev.preventDefault(); linkOpen = false; render(); addFromUrls(inp.value.split(/\s+/).filter(Boolean)); });
+    c.appendChild(f); setTimeout(() => inp.focus(), 0);
+  }
   return c;
+}
+let linkOpen = false;
+const SAMPLE_PAPERS = ['https://arxiv.org/abs/1706.03762', 'https://arxiv.org/abs/2005.11401', 'https://arxiv.org/abs/1512.03385'];
+// arXiv pages become their PDF; anything else is fetched as is (the site has to allow it)
+function pdfUrl(u) {
+  u = String(u).trim(); if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+  const m = /^https?:\/\/(?:export\.|www\.)?arxiv\.org\/(?:abs|pdf)\/([\w.\/-]+?)(?:\.pdf)?(?:[?#].*)?$/i.exec(u);
+  return m ? { url: 'https://arxiv.org/pdf/' + m[1], name: 'arXiv ' + m[1].replace(/\//g, '_') + '.pdf', src: 'arxiv:' + m[1].replace(/v\d+$/, '') } : { url: u, name: decodeURIComponent((u.split(/[?#]/)[0].split('/').pop() || 'document')).replace(/\.pdf$/i, '') + '.pdf', src: u };
+}
+async function addFromUrls(urls, kind) {
+  const have = new Set(Object.values(cache.mags).map(m => m.src).filter(Boolean).concat(jobs.map(j => j.src).filter(Boolean)));
+  const files = [];
+  for (const raw of urls) {
+    let t; try { t = pdfUrl(raw); new URL(t.url); } catch (e) { flash('That doesn’t look like a web address.'); continue; }
+    if (have.has(t.src)) { flash('That one is already in your library.'); continue; }
+    flash(`Downloading ${t.name.replace(/\.pdf$/, '')}…`);
+    try {
+      const r = await fetch(t.url, { mode: 'cors', credentials: 'omit' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const b = await r.blob();
+      const head = new Uint8Array(await b.slice(0, 5).arrayBuffer());
+      if (String.fromCharCode(...head) !== '%PDF-') { flash('That link isn’t a PDF.'); continue; }
+      const f = new File([b], t.name, { type: 'application/pdf' }); f.src = t.src; files.push(f);
+    } catch (e) { flash('That site doesn’t let other pages download its PDFs. Save the PDF and drop it here instead.'); }
+  }
+  if (!files.length) return;
+  if (kind) { shelf = kind; ls.set('mag.shelf', kind); }
+  await enqueue(files);
 }
 function jobText(j) {
   if (j.error) return j.error;
@@ -474,6 +518,9 @@ function onGridClick(ev) {
   if (t.dataset.more) { menuId = menuId === t.dataset.more ? null : t.dataset.more; confirmId = null; render(); return; }
   const act = t.dataset.act, id = t.dataset.id;
   if (act === 'add') { root.querySelector('#libFile').click(); return; }
+  if (act === 'link') { linkOpen = !linkOpen; render(); return; }
+  if (act === 'link-cancel') { linkOpen = false; render(); return; }
+  if (act === 'samples') { addFromUrls(SAMPLE_PAPERS, 'paper'); return; }
   if (act === 'open') { menuId = null; if (id === current) close(); else switchTo(id); return; }
   if (act === 'start') { setState(id, { spread: 0, finished: false }); switchTo(id); return; }
   if (act === 'finish') { menuId = null; const s = stateOf(id); setState(id, { finished: true, last: s.last || 1, read: Date.now() }); return; }
@@ -520,7 +567,7 @@ async function enqueue(files) {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   if (filter === 'finished') filter = 'reading';
   for (const f of pdfs) {
-    const j = { id: 'j' + uid(), name: f.name, size: f.size, added: Date.now(), state: 'queued', done: 0, total: 0, pages: [], thumbs: [], kind: shelf === 'magazine' ? null : shelf };
+    const j = { id: 'j' + uid(), name: f.name, size: f.size, added: Date.now(), state: 'queued', done: 0, total: 0, pages: [], thumbs: [], kind: shelf === 'magazine' ? null : shelf, src: f.src || null };
     try { j.fileRef = await Local.putBlob(f); } catch (e) { flash('There isn’t room to store that PDF in this browser.'); continue; }
     jobs.push(j); await saveJob(j);
   }
@@ -591,7 +638,7 @@ async function runJob(j) {
     const rec = {
       id, v: 2, title: info.metaTitle || nav.title || info.title, issue: `${plan.n - (plan.blank ? 1 : 0)} pages · added ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
       n: plan.n, h: plan.h, wpt: plan.wpt, blank: plan.blank, added: Date.now(), kind,
-      pages: j.pages.slice(0, plan.n), thumbs: { ref: thumbsRef, cols: plan.cols, w: plan.thW, h: plan.thH },
+      src: j.src || undefined, pages: j.pages.slice(0, plan.n), thumbs: { ref: thumbsRef, cols: plan.cols, w: plan.thW, h: plan.thH },
       regions: regionsRef, links: linksRef, pdf: pdfRef, map: info.map, toc, labels: info.labels,
     };
     await store.saveMag(rec);
@@ -683,10 +730,17 @@ setTimeout(upgradeOld, 3500);   // let the reader open first, then carry on with
 boot().then(mag => {
   if (!mag) {   // nothing added yet: show the shelf
     const ld = document.getElementById('loader'); if (ld) ld.remove();
-    document.body.classList.add('nomag'); build(); open(); takeLaunchFiles(); return;
+    document.body.classList.add('nomag'); build(); open(); takeLaunchFiles(); takeAddParam(); return;
   }
   window.MAG = mag;
   const s = document.createElement('script'); s.src = 'app.js'; document.body.appendChild(s);
-  build(); takeLaunchFiles();
+  build(); takeLaunchFiles(); takeAddParam();
 });
+// a link like ?add=sample-papers or ?add=https://arxiv.org/abs/… adds it once, then tidies the address
+function takeAddParam() {
+  let v; try { v = new URLSearchParams(location.search).get('add'); } catch (e) { v = null; }
+  if (!v) return;
+  try { const u = new URL(location.href); u.searchParams.delete('add'); history.replaceState(null, '', u.pathname + u.search + u.hash); } catch (e) {}
+  setTimeout(() => { open(); if (v === 'sample-papers') addFromUrls(SAMPLE_PAPERS, 'paper'); else addFromUrls([v]); }, 600);
+}
 })();
