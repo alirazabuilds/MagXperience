@@ -18,7 +18,7 @@ export function textLines(items, vt) {
     const size = Math.hypot(c, d); if (!(size > 0.5)) continue;
     const sx = Math.hypot(a, b) / Math.hypot(t[0], t[1]) || 1;
     const w = (it.width || 0) * sx;
-    segs.push({ x0: e, x1: e + w, base: f, size, words: it.str.trim().split(/\s+/).length, chars: it.str.length });
+    segs.push({ x0: e, x1: e + w, base: f, size, words: it.str.trim().split(/\s+/).length, chars: it.str.length, str: it.str });
   }
   segs.sort((p, q) => p.base - q.base || p.x0 - q.x0);
   const lines = [];
@@ -32,10 +32,16 @@ export function textLines(items, vt) {
       if (gap > 0.9 * L.size || s.x1 < L.x0 - 0.5 * L.size) continue;
       best = L; break;
     }
-    if (best) { best.x0 = Math.min(best.x0, s.x0); best.x1 = Math.max(best.x1, s.x1); best.words += s.words; best.chars += s.chars; }
-    else lines.push({ ...s });
+    if (best) { best.x0 = Math.min(best.x0, s.x0); best.x1 = Math.max(best.x1, s.x1); best.words += s.words; best.chars += s.chars; best.parts.push(s); }
+    else lines.push({ ...s, parts: [s] });
   }
-  for (const L of lines) { L.y0 = L.base - L.size * 0.78; L.y1 = L.base + L.size * 0.22; }
+  for (const L of lines) {
+    L.y0 = L.base - L.size * 0.78; L.y1 = L.base + L.size * 0.22;
+    // the line's text, pieces in reading order, with a space where there is a visible gap
+    let t = '', end = -1e9;
+    for (const q of L.parts.sort((a, b) => a.x0 - b.x0)) { if (t && q.x0 - end > 0.12 * L.size && !/\s$/.test(t) && !/^\s/.test(q.str)) t += ' '; t += q.str; end = Math.max(end, q.x1); }
+    L.text = t.replace(/\s+/g, ' ').trim(); delete L.parts; delete L.str;
+  }
   return lines;
 }
 
@@ -105,4 +111,140 @@ export function columns(blocks, W, H, body) {
   }
   const r4 = v => Math.round(v * 1e4) / 1e4;
   return order.map(c => [r4(Math.max(0, c[0] / W)), r4(Math.max(0, c[1] / H)), r4(Math.min(1, c[2] / W)), r4(Math.min(1, c[3] / H))]);
+}
+
+// ---------- Contents from the text itself, for PDFs without bookmarks ----------
+// pages: per reader page, { W, H, lines } (lines as from textLines, with text) or null.
+const letters = t => (t.match(/\p{L}/gu) || []).length;
+const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const PAPER_WORDS = /^(abstract|introduction|background|related work|method(s|ology)?|approach|experiments?|results|discussion|conclusions?|limitations|acknowledg(e)?ments?|references|bibliography|appendix|supplementary material)$/i;
+const NUM_HEAD = /^((\d{1,2})((\.\d{1,2}){0,3}))\.?\s+(\p{Lu}[^]{1,80})$/u;
+const APPX_HEAD = /^([A-H])(\.\d{1,2}){0,2}\.?\s+(\p{Lu}[^]{1,80})$/u;
+// join a bare section number with the heading text that follows it on the same baseline ("3.1" + "Encoder Stacks")
+function joinNumbers(lines) {
+  const out = [], used = new Set();
+  const ls = lines.slice().sort((a, b) => a.base - b.base || a.x0 - b.x0);
+  for (let i = 0; i < ls.length; i++) {
+    if (used.has(i)) continue;
+    const L = ls[i];
+    if (/^(\d{1,2}(\.\d{1,2}){0,3}|[A-H](\.\d{1,2}){0,2})\.?$/.test(L.text)) {
+      for (let j = i + 1; j < Math.min(ls.length, i + 30); j++) {
+        const M = ls[j]; if (used.has(j)) continue;
+        if (Math.abs(M.base - L.base) > 0.3 * L.size) { if (M.base - L.base > L.size) break; continue; }
+        if (M.x0 > L.x1 - 1 && M.x0 - L.x1 < 3.2 * L.size) { out.push({ ...M, x0: L.x0, text: L.text + ' ' + M.text, words: M.words + 1, chars: M.chars + L.chars }); used.add(j); used.add(i); break; }
+      }
+    }
+    if (!used.has(i)) out.push(L);
+  }
+  return out;
+}
+const isCaption = t => /^(figure|fig\.|table)\s*\d+\s*[:.|]/i.test(t);
+export function headings(pages, body, isPaper) {
+  const n = pages.length;
+  // 1. per page, the biggest short line(s): a title
+  const cands = [];
+  pages.forEach((pg, k) => {
+    if (!pg) return;
+    const { W, H } = pg;
+    const big = pg.lines.filter(L => L.size >= body * 1.45 && L.y0 < H * 0.94 && letters(L.text) >= 3 && L.words <= 20 && L.x1 - L.x0 > W * 0.04);
+    if (!big.length) return;
+    big.sort((a, b) => a.y0 - b.y0);
+    const groups = [];
+    for (const L of big) {
+      const g = groups.find(g => Math.abs(g.size - L.size) < 0.16 * g.size && L.y0 - g.y1 < 0.75 * g.size && L.y0 >= g.y0 && Math.min(g.x1, L.x1) - Math.max(g.x0, L.x0) > -2 * g.size);
+      if (g) { g.text += ' ' + L.text; g.y1 = L.y1; g.x0 = Math.min(g.x0, L.x0); g.x1 = Math.max(g.x1, L.x1); g.words += L.words; }
+      else groups.push({ text: L.text, size: L.size, y0: L.y0, y1: L.y1, x0: L.x0, x1: L.x1, words: L.words });
+    }
+    groups.sort((a, b) => b.size - a.size || a.y0 - b.y0);
+    const g = groups[0];
+    const toks = g.text.trim().split(/\s+/);
+    if (g.words > 16 || /^[\d\s.,:%$€£–-]+$/.test(g.text)) return;
+    if (toks.length >= 3 && toks.filter(t => t.length === 1).length > toks.length * 0.6) return;   // letter-spaced labels on maps
+    if (/^[“"‘']/.test(g.text.trim()) && g.words > 6) return;                                           // pull quotes
+    if (/[.!]$/.test(g.text.trim()) && g.words > 7) return;                                              // a sentence: a deck or a pull quote
+    if (k === n - 1 && n > 40) return;                                                                 // back cover
+    cands.push({ p: k + 1, text: g.text.replace(/\s+/g, ' ').trim(), size: g.size, v: g.y0 / H });
+  });
+  // running heads and mastheads repeat: drop them
+  const freq = new Map(); for (const c of cands) { const t = norm(c.text); freq.set(t, (freq.get(t) || 0) + 1); }
+  let titles = cands.filter(c => freq.get(norm(c.text)) < 3 && c.text.length >= 3);
+  if (titles.length && titles[0].p === 1) titles = titles.slice(1);   // the cover / title page
+  // keep the strongest: magazines get about one entry per article, books one per chapter
+  const cap = Math.max(6, Math.min(300, Math.round(n / (n > 160 ? 3 : 4))));
+  if (titles.length > cap) { const keep = new Set(titles.slice().sort((a, b) => b.size - a.size).slice(0, cap)); titles = titles.filter(c => keep.has(c)); }
+  const out = [];
+  for (const c of titles) {
+    const prev = out[out.length - 1];
+    if (prev && norm(prev.text) === norm(c.text)) continue;
+    // a headline set across the gutter: left half on an even page, right half on the facing page
+    if (prev && prev.p % 2 === 0 && c.p === prev.p + 1 && Math.abs(prev.size - c.size) < 0.12 * c.size && Math.abs(prev.v - c.v) < 0.03) { prev.text += ' ' + c.text; continue; }
+    out.push(c);
+  }
+
+  // 2. papers: numbered sections and the usual named parts, in order, plus figures and tables
+  if (isPaper) {
+    const secs = [], figs = [], seen = new Set();
+    pages.forEach((pg, k) => {
+      if (!pg) return;
+      const { W, H } = pg;
+      const ls = joinNumbers(pg.lines).sort((a, b) => (a.x0 > W * 0.5) - (b.x0 > W * 0.5) || a.y0 - b.y0);
+      for (const L of ls) {
+        const t = L.text.replace(/\s+/g, ' ').trim();
+        if (L.y0 > H * 0.95 || L.y0 < H * 0.04) continue;
+        if (isCaption(t) && L.size <= body * 1.15) {
+          const key = t.match(/^(figure|fig\.|table)\s*(\d+)/i); const id = (key[1][0].toLowerCase() === 't' ? 'T' : 'F') + key[2];
+          if (!seen.has(id)) { seen.add(id); figs.push([k + 1, t.length > 90 ? t.slice(0, 88).replace(/\s+\S*$/, '') + '…' : t, '', 1, Math.round(L.y0 / H * 1e3) / 1e3]); }
+          continue;
+        }
+        if (L.size < body * 0.97 || L.words > 10 || /[.:;,]$/.test(t) && !/^\d/.test(t)) continue;
+        let m, depth = 0, title = null;
+        if ((m = NUM_HEAD.exec(t)) && letters(m[5]) >= 3 && !/\d{3,}/.test(m[5]) && +m[2] <= 20) { depth = m[3] ? m[3].split('.').length - 1 : 0; title = m[1] + '  ' + m[5].replace(/\.$/, ''); }
+        else if (PAPER_WORDS.test(t.replace(/^[\dIVX]+\.?\s+/, '').replace(/[.:]$/, ''))) title = t.replace(/[.:]$/, '');
+        else if (k > 2 && (m = APPX_HEAD.exec(t)) && L.size >= body * 1.05 && letters(m[3]) >= 4) { depth = m[2] ? 1 : 0; title = t; }
+        if (!title) continue;
+        const key = norm(title); if (seen.has(key)) continue; seen.add(key);
+        secs.push([k + 1, title, '', depth, Math.round(L.y0 / H * 1e3) / 1e3]);
+      }
+    });
+    // a run of numbered sections that skips around is probably a numbered list: keep only those in order
+    const ok = [], last = [0, 0, 0, 0];
+    for (const s of secs) {
+      const m = /^(\d+)((\.\d+)*)/.exec(s[1]);
+      if (!m) { ok.push(s); continue; }
+      const parts = (m[1] + m[2]).split('.').map(Number), d = parts.length - 1;
+      const prev = last[d], parentOk = d === 0 || parts.slice(0, d).every((v, i) => v === last[i]);
+      if (parentOk && parts[d] >= prev && parts[d] <= prev + 2) { ok.push(s); last[d] = parts[d]; for (let i = d + 1; i < 4; i++) last[i] = 0; }
+    }
+    const res = [];
+    if (ok.length >= 2) res.push(['', ok]);
+    if (figs.length) res.push(['Figures and tables', figs.sort((a, b) => a[0] - b[0] || a[4] - b[4])]);
+    if (res.length) return res;
+  }
+  const SMALL = /^(a|an|and|at|but|by|for|in|of|on|or|the|to|vs|with|from)$/i;
+  const tidy = t => t === t.toUpperCase() && letters(t) >= 4 ? t.toLowerCase().split(' ').map((w, i) => i && SMALL.test(w) ? w : w.replace(/^(\P{L}*)(\p{L})/u, (m, a, b) => a + b.toUpperCase())).join(' ') : t;
+  for (const c of out) c.text = tidy(c.text.replace(/\s+/g, ' ').trim());
+  return out.length ? [['', out.map(c => [c.p, c.text.length > 90 ? c.text.slice(0, 88).replace(/\s+\S*$/, '') + '…' : c.text, '', 0, Math.round(c.v * 1e3) / 1e3])]] : [];
+}
+
+// Is it a research paper? Short, with an abstract near the start, or references near the end.
+export function looksLikePaper(pages) {
+  const n = pages.length; if (n > 90 || n < 2) return false;
+  const txt = k => pages[k] ? pages[k].lines.map(L => L.text).join('\n') : '';
+  const head = txt(0) + '\n' + txt(1);
+  const abs = /(^|\n)\s*(abstract|a b s t r a c t)\b/i.test(head) || /\bAbstract[.:—–-]/.test(head);
+  let refs = false; for (let k = Math.floor(n / 2); k < n; k++) if (pages[k] && pages[k].lines.some(L => /^(\d+\.?\s+)?(references|bibliography)$/i.test(L.text.trim()))) { refs = true; break; }
+  const arxiv = /arXiv:\d{4}\.\d{4,5}/.test(head) || /\bdoi\b|doi\.org/i.test(head);
+  return (abs && (refs || arxiv || n <= 40)) || (refs && arxiv);
+}
+// Title of a paper: the biggest text in the top half of the first page.
+export function paperTitle(pg) {
+  if (!pg) return '';
+  const ls = pg.lines.filter(L => L.y0 < pg.H * 0.5 && letters(L.text) >= 3 && !/arxiv|preprint|conference|proceedings|journal|vol\.|copyright/i.test(L.text));
+  if (!ls.length) return '';
+  const max = Math.max(...ls.map(L => L.size));
+  const top = ls.filter(L => L.size > max * 0.9).sort((a, b) => a.y0 - b.y0);
+  let t = '', y1 = -1;
+  for (const L of top) { if (y1 >= 0 && L.y0 - y1 > L.size * 1.2) break; t += (t ? ' ' : '') + L.text; y1 = L.y1; }
+  t = t.replace(/\s+/g, ' ').trim();
+  return letters(t) >= 6 ? t.slice(0, 160) : '';
 }

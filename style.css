@@ -306,3 +306,28 @@ body.night .bar{box-shadow:0 6px 24px rgba(0,0,0,.4)}
 @media (max-width:760px){.lkinds{order:3}}
 .lcard.busy .ladd{background-size:cover;background-position:center;background-repeat:no-repeat}
 body.night .prog{background:rgba(228,217,198,.16)}
+/* links inside the PDF */
+#gl.golink{cursor:pointer}
+.linkmark{position:fixed;left:0;top:0;z-index:4;pointer-events:none;border-radius:3px;background:rgba(255,214,64,.0);box-shadow:0 0 0 0 rgba(255,196,0,0);opacity:0;transform-origin:0 0}
+.linkmark.on{animation:linkmark 2.6s ease-out forwards}
+@keyframes linkmark{0%{opacity:0;background:rgba(255,210,60,.0)}12%{opacity:1;background:rgba(255,210,60,.34);box-shadow:0 0 0 3px rgba(255,196,0,.28)}60%{opacity:1;background:rgba(255,210,60,.26);box-shadow:0 0 0 2px rgba(255,196,0,.18)}100%{opacity:0;background:rgba(255,210,60,0)}}
+body.night .linkmark.on{mix-blend-mode:multiply}
+.linkpeek{position:fixed;left:0;top:0;z-index:30;max-width:min(480px,calc(100vw - 24px));padding:10px 12px 12px;border-radius:12px;background:#fff;color:var(--ink);border:1px solid var(--line);box-shadow:0 14px 40px rgba(27,27,31,.18),0 2px 8px rgba(27,27,31,.08);pointer-events:none;opacity:0;transition:opacity .16s}
+.linkpeek.show{opacity:1}
+.linkpeek .lphead{display:flex;gap:8px;align-items:baseline;font-size:12px;color:var(--mute);margin-bottom:8px}
+.linkpeek .lphead b{font-weight:600;color:var(--ink)}
+.linkpeek canvas{display:block;border-radius:4px;background:#fff;box-shadow:inset 0 0 0 1px rgba(27,27,31,.06)}
+.linkpeek .lpurl{font:500 13px/1.4 var(--sans);color:#1f5fbf;word-break:break-all}
+body.night .linkpeek{background:#26241f;color:#e8e1d3;border-color:rgba(255,255,255,.08)}
+body.night .linkpeek canvas{filter:brightness(.82) sepia(.25)}
+.backpill{position:fixed;z-index:7;left:50%;top:54px;transform:translate(-50%,-8px);display:flex;align-items:center;gap:8px;padding:7px 14px 7px 10px;border-radius:999px;border:1px solid var(--line);background:var(--glass);backdrop-filter:blur(14px);font:500 13px var(--sans);color:var(--ink);cursor:pointer;opacity:0;pointer-events:none;transition:opacity .3s,transform .3s;box-shadow:0 4px 16px rgba(27,27,31,.1)}
+.backpill.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
+.backpill svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.backpill kbd{font:500 11px var(--sans);color:var(--mute);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+/* papers: an outline with numbered sections */
+#toc.paper .art{grid-template-columns:1fr auto;padding:8px 12px;margin-top:6px}
+#toc.paper .art b{font-size:14.5px}
+#toc.paper .art.sub{grid-template-columns:1fr auto;padding:4px 12px 4px 28px;margin-top:0}
+#toc.paper .art.sub b{font-weight:450;font-size:13.5px;color:var(--ink)}
+.lcard.paper .lcov{box-shadow:0 1px 3px rgba(27,27,31,.18),0 0 0 1px rgba(27,27,31,.05)}
+#toc.paper .art.sub.d2{padding-left:46px}#toc.paper .art.sub.d2 b{font-size:13px;color:var(--mute)}

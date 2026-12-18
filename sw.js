@@ -1,6 +1,6 @@
 // Offline support: the app and its libraries are kept in a cache, so the reader opens without a network.
 // Your magazines are not here; they live in the browser's IndexedDB.
-const CACHE = 'magreader-v2';
+const CACHE = 'magreader-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'library.js', 'pdfimport.js', 'regionsx.js', 'manifest.webmanifest',
   'antique/paper.webp', 'antique/wood.webp', 'antique/marble.webp', 'antique/leather.webp', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

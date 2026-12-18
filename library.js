@@ -122,7 +122,7 @@ async function connectCloud() {
     async dropAsset(r) { if (assets && r && r.startsWith('a:')) try { await assets.delete(r.slice(2)); } catch (e) {} },
   };
 }
-function refsOf(m) { return [...(m.pages || []), m.thumbs && m.thumbs.ref, m.regions, m.pdf].filter(r => typeof r === 'string'); }
+function refsOf(m) { return [...(m.pages || []), m.thumbs && m.thumbs.ref, m.regions, m.links, m.pdf].filter(r => typeof r === 'string'); }
 
 let backend = null;
 const backendReady = (async () => {
@@ -147,6 +147,7 @@ async function refURL(ref) {
   try { const u = URL.createObjectURL(await refBlob(ref)); objURLs.set(ref, u); return u; } catch (e) { return ''; }
 }
 
+function kindOf(m) { return (m && ['magazine', 'book', 'paper'].includes(m.kind) && m.kind) || (m && m.n > 160 ? 'book' : 'magazine'); }
 // ---------- the MAG object the reader runs on ----------
 function stateOf(id) { return cache.state[id] || {}; }
 async function magFromMeta(m) {
@@ -156,7 +157,7 @@ async function magFromMeta(m) {
   const imp = () => pdfMod || (pdfMod = import('./pdfimport.js'));
   const blankCanvas = () => { const c = document.createElement('canvas'); c.width = Math.round(800); c.height = Math.round(800 * m.h); const x = c.getContext('2d'); x.fillStyle = '#f6f4ef'; x.fillRect(0, 0, c.width, c.height); return c; };
   return {
-    id: m.id, title: m.title, issue: m.issue || '', n: m.n, h: m.h, wpt: m.wpt || 585, blank: !!m.blank,
+    id: m.id, kind: kindOf(m), title: m.title, issue: m.issue || '', n: m.n, h: m.h, wpt: m.wpt || 585, blank: !!m.blank,
     cover, thumbs: { url: thumbsUrl, cols: m.thumbs.cols, w: m.thumbs.w, h: m.thumbs.h },
     toc: m.toc || [],
     label: m.labels ? (p => m.labels[p - 1] || '') : (p => String(p)),
@@ -170,9 +171,13 @@ async function magFromMeta(m) {
       return createImageBitmap(await refBlob(ref));
     },
     regions: () => m.regions ? refBlob(m.regions).then(b => b.text()).then(t => JSON.parse(t)) : {},
+    links: () => m.links ? refBlob(m.links).then(b => b.text()).then(t => JSON.parse(t)).catch(() => ({})) : Promise.resolve({}),
   };
 }
 
+const NOUN = { magazine: 'magazine', book: 'book', paper: 'paper' };
+const SHELF_NAME = { magazine: 'Magazines', book: 'Books', paper: 'Papers' };
+function setLoaderText(kind) { const p = document.querySelector('#loader p'); if (p) p.textContent = `Opening the ${NOUN[kind] || 'magazine'}…`; }
 function urlMag() { try { return new URLSearchParams(location.search).get('mag'); } catch (e) { return null; } }
 
 async function boot() {
@@ -186,7 +191,7 @@ async function boot() {
     if (!meta) {
       try { const b = await withTimeout(backendReady, 16000); if (b) { const list = await b.listMags(); meta = list.find(x => x.id === id); } } catch (e) {}
     }
-    if (meta) { try { mag = await magFromMeta(meta); } catch (e) { mag = null; } }
+    if (meta) { setLoaderText(kindOf(meta)); try { mag = await magFromMeta(meta); } catch (e) { mag = null; } }
   }
   if (!mag && STANDALONE) { const alt = latestId(); if (alt && alt !== id && cache.mags[alt]) { try { mag = await magFromMeta(cache.mags[alt]); id = alt; } catch (e) {} } }
   if (!mag && STANDALONE) { current = null; return null; }
@@ -253,8 +258,7 @@ async function switchTo(id) {
 
 // ---------- the shelf ----------
 let root = null, filter = 'reading', confirmId = null, menuId = null, renameId = null;
-let shelf = ls.get('mag.shelf') === 'book' ? 'book' : 'magazine';
-const kindOf = m => (m && m.kind) || (m && m.n > 160 ? 'book' : 'magazine');
+let shelf = ['book', 'paper'].includes(ls.get('mag.shelf')) ? ls.get('mag.shelf') : 'magazine';
 function entries() {
   const list = [];
   const bst = stateOf(BUILTIN_ID);
@@ -271,7 +275,7 @@ function build() {
     <div class="lhead">
       <div><h2>Your library</h2><p class="lsub"></p></div>
       <div class="ltabs lkinds" role="tablist" aria-label="Shelf">
-        <button role="tab" data-k="magazine">Magazines</button><button role="tab" data-k="book">Books</button>
+        <button role="tab" data-k="magazine">Magazines</button><button role="tab" data-k="book">Books</button><button role="tab" data-k="paper">Papers</button>
       </div>
       <div class="ltabs" role="tablist" aria-label="Show">
         <button role="tab" data-f="reading">Reading</button><button role="tab" data-f="finished">Finished</button><button role="tab" data-f="all">All</button>
@@ -333,10 +337,9 @@ function fmtDate(t) { if (!t) return ''; const d = new Date(t), now = new Date()
 function render() {
   if (!root || root.hidden) return;
   const every = entries();
-  const nMag = every.filter(e => e.kind !== 'book').length, nBook = every.filter(e => e.kind === 'book').length;
   root.querySelectorAll('[data-k]').forEach(b => { const on = b.dataset.k === shelf; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on));
-    const n = b.dataset.k === 'book' ? nBook : nMag; b.textContent = (b.dataset.k === 'book' ? 'Books' : 'Magazines') + (n ? ` · ${n}` : ''); });
-  const all = every.filter(e => (e.kind === 'book') === (shelf === 'book'));
+    const n = every.filter(e => e.kind === b.dataset.k).length; b.textContent = SHELF_NAME[b.dataset.k] + (n ? ` · ${n}` : ''); });
+  const all = every.filter(e => e.kind === shelf);
   const nRead = all.filter(e => !e.finished).length, nFin = all.filter(e => e.finished).length;
   root.querySelectorAll('[data-f]').forEach(b => { b.classList.toggle('on', b.dataset.f === filter); b.setAttribute('aria-selected', String(b.dataset.f === filter));
     const n = b.dataset.f === 'reading' ? nRead : b.dataset.f === 'finished' ? nFin : all.length; b.textContent = b.dataset.f[0].toUpperCase() + b.dataset.f.slice(1) + (n ? ` · ${n}` : ''); });
@@ -348,7 +351,7 @@ function render() {
   grid.textContent = '';
   if (filter !== 'finished') { grid.appendChild(addCard()); for (const j of jobs) grid.appendChild(jobCard(j)); }
   for (const e of list) grid.appendChild(card(e));
-  const noun = shelf === 'book' ? 'book' : 'magazine';
+  const noun = NOUN[shelf];
   if (!all.length && !jobs.length && filter !== 'finished') grid.appendChild(el('p', 'lempty', `No ${noun}s here yet. Add a PDF ${noun} to start reading. It stays on this computer.`));
   if (!list.length && filter === 'finished') { const p = el('p', 'lempty', `${noun[0].toUpperCase() + noun.slice(1)}s you finish land here. Reach the back cover, or pick “Mark as finished” on a cover.`); grid.appendChild(p); }
   if (focusId) { const c = grid.querySelector(`.lcard[data-id="${CSS.escape(focusId)}"] button.lopen`); c && c.focus({ preventScroll: true }); }
@@ -365,6 +368,7 @@ function card(e) {
   if (e.id === current) c.classList.add('here');
   if (e.finished) c.classList.add('fin');
   if (e.kind === 'book') c.classList.add('book');
+  if (e.kind === 'paper') c.classList.add('paper');
   const ob = el('button', 'lopen'); ob.dataset.open = e.id;
   ob.setAttribute('aria-label', `${e.id === current ? 'Back to' : 'Open'} ${e.title}`);
   const cov = coverEl(e); ob.appendChild(cov);
@@ -376,7 +380,7 @@ function card(e) {
   meta.appendChild(el('b', null, e.title));
   if (e.issue) meta.appendChild(el('small', null, e.issue));
   const s = e.st;
-  const status = e.finished ? 'Finished' + (s.read ? ' · ' + fmtDate(s.read) : '') : s.spread ? (e.kind === 'book' ? `Page ${Math.min(e.n, s.spread * 2)} of ${e.n} · ${fmtDate(s.read)}` : `${Math.max(1, Math.round(e.pct * 100))}% read · ${fmtDate(s.read)}`) : `Not started · ${e.n} pages`;
+  const status = e.finished ? 'Finished' + (s.read ? ' · ' + fmtDate(s.read) : '') : s.spread ? (e.kind !== 'magazine' ? `Page ${Math.min(e.n - (e.meta && e.meta.blank ? 1 : 0), s.spread * 2)} of ${e.n - (e.meta && e.meta.blank ? 1 : 0)} · ${fmtDate(s.read)}` : `${Math.max(1, Math.round(e.pct * 100))}% read · ${fmtDate(s.read)}`) : `Not started · ${e.n - (e.meta && e.meta.blank ? 1 : 0)} pages`;
   meta.appendChild(el('span', 'lstat', status));
   c.appendChild(meta);
   const more = el('button', 'lmore'); more.dataset.more = e.id; more.setAttribute('aria-label', 'More for ' + e.title); more.setAttribute('aria-haspopup', 'menu'); more.innerHTML = svg('M6 12h.01M12 12h.01M18 12h.01');
@@ -388,7 +392,7 @@ function card(e) {
     if (s.spread && e.id !== current) item('start', 'Start from the cover');
     item(e.finished ? 'unfinish' : 'finish', e.finished ? 'Move back to Reading' : 'Mark as finished');
     if (e.id !== BUILTIN_ID) item('rename', 'Rename…');
-    if (e.id !== BUILTIN_ID) item('kind', e.kind === 'book' ? 'Move to Magazines' : 'Move to Books');
+    if (e.id !== BUILTIN_ID) for (const k of ['magazine', 'book', 'paper']) if (k !== e.kind) item('kind:' + k, 'Move to ' + SHELF_NAME[k]);
     item('remove', 'Remove from library…');
     meta.appendChild(m);
     setTimeout(() => { const f = m.querySelector('button'); f && f.focus(); }, 0);
@@ -417,7 +421,7 @@ function card(e) {
 }
 function addCard() {
   const c = el('div', 'lcard add'); c.setAttribute('role', 'listitem');
-  const noun = shelf === 'book' ? 'book' : 'magazine';
+  const noun = NOUN[shelf];
   const b = el('button', 'lopen'); b.dataset.act = 'add'; b.setAttribute('aria-label', `Add ${noun}s (PDF)`);
   const box = el('div', 'lcov ladd');
   box.innerHTML = `<div class="laddin">${svg('M12 5v14M5 12h14')}<b>Add a ${noun}</b><span>Drop PDFs here or click to choose. You can add several at once.</span></div>`;
@@ -444,7 +448,7 @@ function jobCard(j) {
   ov.appendChild(row);
   box.appendChild(ov); c.appendChild(box);
   const meta = el('div', 'lmeta'); meta.appendChild(el('b', null, j.name.replace(/\.pdf$/i, '')));
-  meta.appendChild(el('small', null, (j.size / 1048576).toFixed(1) + ' MB' + (j.total ? ` · ${j.total} pages` : '') + (j.kind === 'book' ? ' · book' : '')));
+  meta.appendChild(el('small', null, (j.size / 1048576).toFixed(1) + ' MB' + (j.total ? ` · ${j.total} pages` : '') + (j.kind && j.kind !== 'magazine' ? ' · ' + j.kind : '')));
   c.appendChild(meta);
   return c;
 }
@@ -478,14 +482,14 @@ function onGridClick(ev) {
   if (act === 'rename') { menuId = null; renameId = id; render(); return; }
   if (act === 'cancel') { confirmId = renameId = null; render(); return; }
   if (act === 'confirm-remove') { confirmId = null; removeMag(id); return; }
-  if (act === 'kind') { menuId = null; const m = cache.mags[id]; if (m) { m.kind = kindOf(m) === 'book' ? 'magazine' : 'book'; saveCache(); render(); backendReady.then(b => b.saveMag(m)).catch(() => {}); } return; }
+  if (act && act.startsWith('kind:')) { menuId = null; const m = cache.mags[id]; if (m) { m.kind = act.slice(5); m.kindByUser = true; saveCache(); render(); flash(`Moved to ${SHELF_NAME[m.kind]}.`); backendReady.then(b => b.saveMag(m)).catch(() => {}); } return; }
   if (act === 'cancel-job') { cancelJob(id); return; }
   if (act === 'retry-job') { const j = jobs.find(x => x.id === id); if (j) { j.error = null; j.state = 'queued'; saveJob(j); render(); kick(); } return; }
 }
 async function renameMag(id, name) {
   name = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120); renameId = null;
   const m = cache.mags[id]; if (!m || !name) { render(); return; }
-  m.title = name; saveCache(); render();
+  m.title = name; m.renamed = true; saveCache(); render();
   if (id === current) { const mast = document.querySelector('#top .mast'); if (mast) mast.textContent = name; document.title = name; }
   try { const b = await backendReady; await b.saveMag(m); } catch (e) {}
 }
@@ -516,7 +520,7 @@ async function enqueue(files) {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
   if (filter === 'finished') filter = 'reading';
   for (const f of pdfs) {
-    const j = { id: 'j' + uid(), name: f.name, size: f.size, added: Date.now(), state: 'queued', done: 0, total: 0, pages: [], thumbs: [], kind: shelf === 'book' ? 'book' : null };
+    const j = { id: 'j' + uid(), name: f.name, size: f.size, added: Date.now(), state: 'queued', done: 0, total: 0, pages: [], thumbs: [], kind: shelf === 'magazine' ? null : shelf };
     try { j.fileRef = await Local.putBlob(f); } catch (e) { flash('There isn’t room to store that PDF in this browser.'); continue; }
     jobs.push(j); await saveJob(j);
   }
@@ -545,7 +549,7 @@ async function runJob(j) {
     const data = new Uint8Array(await file.arrayBuffer());
     const lanes = Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
     docs = await mod.openDocs(data, lanes);
-    if (!j.plan) { j.plan = await mod.planDoc(docs[0]); j.total = j.plan.n; if (!j.kind) j.kind = j.plan.n > 160 ? 'book' : 'magazine'; await saveJob(j); }
+    if (!j.plan) { j.plan = await mod.planDoc(docs[0]); j.total = j.plan.n; await saveJob(j); }
     const plan = j.plan; j.total = plan.n;
     const todo = []; for (let k = 0; k < plan.n; k++) if (!j.pages[k]) todo.push(k);
     j.done = plan.n - todo.length; updateJobCard(j);
@@ -570,24 +574,30 @@ async function runJob(j) {
     const info = await mod.docInfo(docs[0], plan, j.name);
     const lines = []; for (let k = 0; k < plan.n; k++) lines.push(await Local.get('blobs', j.id + ':L:' + k).catch(() => null) || null);
     const regions = mod.regionsFrom(lines);
+    const nav = mod.navFrom(lines);
+    // what it looks like decides; the shelf it was added on only settles the close calls
+    const auto = nav.paper ? 'paper' : plan.n > 160 ? 'book' : 'magazine';
+    const kind = j.kind === 'book' && auto !== 'paper' ? 'book' : j.kind === 'paper' && plan.n <= 120 && nav.paperish ? 'paper' : auto;
+    const toc = mergeToc(info.toc, nav.toc, kind, info.flat);
     const thumbs = []; for (let k = 0; k < plan.n; k++) thumbs.push(j.thumbs[k] ? await refBlob(j.thumbs[k]).catch(() => null) : null);
     const sprite = await mod.makeSprite(plan, thumbs);
     const thumbsRef = await store.putBlob(sprite);
     const regionsRef = await store.putBlob(new Blob([JSON.stringify(regions)], { type: 'application/json' }));
+    const linksRef = Object.keys(nav.links).length ? await store.putBlob(new Blob([JSON.stringify(nav.links)], { type: 'application/json' })) : null;
     let pdfRef = null;
     if (store.kind === 'local') pdfRef = j.fileRef;                       // keep the PDF for sharp zoom
     else if (j.size <= 31 * 1048576) { try { pdfRef = await store.putBlob(file); } catch (e) { pdfRef = null; } }
     const id = 'm' + uid();
     const rec = {
-      id, title: info.title, issue: `${plan.n} pages · added ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
-      n: plan.n, h: plan.h, wpt: plan.wpt, blank: plan.blank, added: Date.now(), kind: j.kind || (plan.n > 160 ? 'book' : 'magazine'),
+      id, v: 2, title: info.metaTitle || nav.title || info.title, issue: `${plan.n - (plan.blank ? 1 : 0)} pages · added ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+      n: plan.n, h: plan.h, wpt: plan.wpt, blank: plan.blank, added: Date.now(), kind,
       pages: j.pages.slice(0, plan.n), thumbs: { ref: thumbsRef, cols: plan.cols, w: plan.thW, h: plan.thH },
-      regions: regionsRef, pdf: pdfRef, map: info.map, toc: info.toc, labels: info.labels,
+      regions: regionsRef, links: linksRef, pdf: pdfRef, map: info.map, toc, labels: info.labels,
     };
     await store.saveMag(rec);
     cache.mags[id] = rec; saveCache();
     await dropJob(j, { keepPages: true, keepFile: pdfRef === j.fileRef });
-    flash(`“${rec.title}” is on your ${rec.kind === 'book' ? 'Books' : 'Magazines'} shelf.`);
+    flash(`“${rec.title}” is on your ${SHELF_NAME[rec.kind]} shelf.`);
     if (!window.MAG) switchTo(id);
   } catch (e) {
     if (e && e.name === 'AbortError') { await dropJob(j, {}); return; }
@@ -596,6 +606,47 @@ async function runJob(j) {
     j.error = e && e.name === 'PasswordException' ? 'This PDF is password-protected.' : e && /Invalid PDF/i.test(e.message || '') ? 'This file doesn’t look like a working PDF.' : 'Something went wrong. ' + (e && e.message ? e.message : '');
     saveJob(j); render(); updateBadge();
   } finally { if (docs && mod) mod.closeDocs(docs); }
+}
+// Bookmarks win when the PDF has them; papers also get their figures and tables listed.
+function mergeToc(outline, fromText, kind, flat) {
+  outline = outline || []; fromText = fromText || [];
+  if (!outline.length) return fromText;
+  if (kind === 'paper') {
+    // a paper's bookmarks read best as one indented outline
+    const figs = fromText.find(s => s[0] === 'Figures and tables');
+    const sects = flat && flat.length ? [['', flat]] : outline;
+    return figs ? [...sects, figs] : sects;
+  }
+  return outline;
+}
+// Magazines, books and papers added before contents-from-text and links existed get them now, quietly,
+// from the PDF kept for sharp zoom. The open one updates in place.
+let upgrading = false;
+async function upgradeOld() {
+  if (upgrading) return; upgrading = true;
+  try {
+    const todo = Object.values(cache.mags).filter(m => (m.v || 1) < 2 && m.pdf && m.map).sort((a, b) => (a.id === current ? -1 : 0) - (b.id === current ? -1 : 0));
+    for (const m0 of todo) {
+      if (jobs.some(j => j.state === 'working')) { setTimeout(() => { upgrading = false; upgradeOld(); }, 20000); return; }
+      try {
+        const mod = await import('./pdfimport.js');
+        const data = new Uint8Array(await (await refBlob(m0.pdf)).arrayBuffer());
+        const r = await mod.enrich(data, m0.map);
+        const m = cache.mags[m0.id]; if (!m) continue;
+        const kind = m.kindByUser ? kindOf(m) : r.paper ? 'paper' : kindOf(m);
+        const b = await backendReady; const store = b.kind === 'cloud' && b.canUpload ? b : Local;
+        if (Object.keys(r.links).length) m.links = await store.putBlob(new Blob([JSON.stringify(r.links)], { type: 'application/json' }));
+        const hadToc = m.toc && m.toc.length;
+        m.toc = kind === 'paper' ? mergeToc(r.outline, r.toc, kind, r.outlineFlat) : mergeToc(hadToc ? m.toc : r.outline, r.toc, kind);
+        if (kind === 'paper' && !r.metaTitle && r.title && !m.renamed) m.title = r.title;
+        m.kind = kind; m.v = 2;
+        cache.mags[m.id] = m; saveCache();
+        try { await b.saveMag(m); } catch (e) {}
+        if (m.id === current && window.READER) window.READER.refresh({ toc: m.toc, kind: m.kind, links: r.links });
+        render();
+      } catch (e) { console.warn('upgrade failed', e); const m = cache.mags[m0.id]; if (m) { m.v = 2; saveCache(); } }
+    }
+  } finally { upgrading = false; }
 }
 async function dropJob(j, { keepPages, keepFile }) {
   jobs = jobs.filter(x => x !== j); render(); updateBadge();
@@ -626,7 +677,8 @@ function takeLaunchFiles() {
 // ---------- public ----------
 window.LIB = { boot, progress, open, close, isOpen, switchTo, BUILTIN_ID, get current() { return current; } };
 backendReady.then(() => { if (isOpen()) render(); sync(); });
-setTimeout(loadJobs, 1500);   // let the reader open first, then carry on with anything still being added
+setTimeout(loadJobs, 1500);
+setTimeout(upgradeOld, 3500);   // let the reader open first, then carry on with anything still being added
 // start: pick the magazine, then run the reader on it
 boot().then(mag => {
   if (!mag) {   // nothing added yet: show the shelf

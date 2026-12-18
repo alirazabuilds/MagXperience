@@ -6,7 +6,8 @@
 const MAG = window.MAG;
 const N_PAGES = MAG.n, N_SHEETS = N_PAGES / 2, N_SPREADS = N_SHEETS + 1, LAST = N_SHEETS;
 const PAGE_W = 1, PAGE_H = MAG.h;               // world units: page width = 1
-const TOC = MAG.toc || [];
+let TOC = MAG.toc || [];
+let KIND = MAG.kind || 'magazine';            // magazine, book or paper: changes the words and a few reading habits
 const TH = MAG.thumbs;                          // thumbnail sprite: { url, cols, w, h }
 const spreadOfPage = p => Math.floor(p / 2);           // pdf page -> spread index
 const pagesOfSpread = k => [k > 0 ? 2 * k : 0, k < LAST ? 2 * k + 1 : 0];
@@ -691,7 +692,7 @@ function goTo(spread) {
   updateUI();
 }
 
-function afterSettle() { updateUI(); pumpLoads(); saveSpot(); }
+function afterSettle() { updateUI(); pumpLoads(); saveSpot(); if (!pointer.down) hoverUpdate(pointer.x, pointer.y); }
 
 // ---------- View / camera ----------
 const view = { vw: 1, vh: 1, dpr: 1, s: 1, D: 4, cy: 0, f: 1, aspect: 1, zoom: 1, zoomTarget: 1, tx: 0, ty: 0, txT: 0, tyT: 0, offset: 0, offsetV: 0, mvp: new Float32Array(16) };
@@ -804,6 +805,8 @@ function screenToWorldAt(px, py) { // using target (not animated) zoom/pan
   return { x: x1 * view.D * view.aspect / view.f, y: y1 * view.D / view.f + view.cy };
 }
 const pageFitZoom = () => Math.min(4, Math.max(1.6, (view.vw - 48) / view.s));
+// papers: a comfortable reading size (about 16 px text) rather than filling the screen edge to edge
+const viewZoom = () => KIND === 'paper' ? Math.min(pageFitZoom(), Math.max(1.2, 1.6 * (MAG.wpt || 585) / view.s)) : pageFitZoom();
 // Space-bar reading: scroll down the page, then over to the right page, then turn
 function readOn(dir) {
   if (view.zoomTarget <= 1.01) { flip(dir); return; }
@@ -1141,6 +1144,7 @@ function update(dt) {
   const zk = view.tween ? 0 : 1 - Math.exp(-dt * 14);
   view.zoom += (view.zoomTarget - view.zoom) * zk; view.tx += (view.txT - view.tx) * zk; view.ty += (view.tyT - view.ty) * zk;
   if (Math.abs(view.zoom - view.zoomTarget) < 1e-4) view.zoom = view.zoomTarget;
+  if (mark.box) positionMark();
   return turns.length > 0 || view.offset !== ot || Math.abs(view.zoom - view.zoomTarget) > 1e-4 || Math.abs(view.tx - view.txT) > 1e-5 || Math.abs(view.ty - view.tyT) > 1e-5 || !!view.panV || !!stripAnim || !!view.tween || lookMoving() || night.w !== nightGoal() || look.w.candle > 0 || look.w.sun > 0 || Math.abs(spot.amt - spot.goalAmt) > 1e-3 || (spot.amt > 0 && Math.abs(spot.rect[0] - spot.goalRect[0]) + Math.abs(spot.rect[1] - spot.goalRect[1]) > 1e-4);
 }
 function frame(now) {
@@ -1167,6 +1171,9 @@ function localOf(px, py, dir) {
 }
 function setCursorClass(c) { canvas.className = c; }
 function hoverUpdate(px, py) {
+  const lk = pointer.down ? null : linkAt(px, py);
+  linkHover(lk, px, py);
+  if (lk) { setCursorClass('golink'); endPeek(); return; }
   if (view.zoomTarget > 1.01) { setCursorClass('pan'); return; }
   const h = hitPage(px, py);
   // edge chevrons
@@ -1214,7 +1221,7 @@ canvas.addEventListener('pointerdown', e => {
 });
 canvas.addEventListener('pointermove', e => {
   moveFake(e.clientX, e.clientY); wake();
-  if (!pointer.down) { hoverUpdate(e.clientX, e.clientY); return; }
+  if (!pointer.down) { pointer.x = e.clientX; pointer.y = e.clientY; hoverUpdate(e.clientX, e.clientY); return; }
   const dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
   pointer.x = e.clientX; pointer.y = e.clientY;
   const now = simNow;
@@ -1246,6 +1253,7 @@ function endPointer(e) {
   pointer.down = false; fakeCursor('hand', false);
   if (pointer.pan) {
     pointer.pan = false; setCursorClass('pan');
+    if (!pointer.moved && followLinkAt(e.clientX, e.clientY)) return;
     if (!pointer.moved && guide.on) { guideAt(e.clientX, e.clientY); return; }
     const h = pointer.hist;
     if (h.length >= 2) { const a = h[0], b = h[h.length - 1], d = (b[0] - a[0]) / 1000;
@@ -1265,6 +1273,7 @@ function endPointer(e) {
     pointer.turn = null; setCursorClass('grab'); updateUI();
     return;
   }
+  if (!pointer.moved && followLinkAt(e.clientX, e.clientY)) return;
   if (!pointer.moved && guide.on) { guideAt(e.clientX, e.clientY); return; }
   if (!pointer.moved) {
     const z = turnZone(e.clientX, e.clientY);
@@ -1291,8 +1300,9 @@ function turnZone(px, py) {
 }
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
-canvas.addEventListener('pointerleave', () => { if (!pointer.down) { endPeek(); $('hintL').classList.remove('show'); $('hintR').classList.remove('show'); } });
+canvas.addEventListener('pointerleave', () => { linkHover(null); if (!pointer.down) { endPeek(); $('hintL').classList.remove('show'); $('hintR').classList.remove('show'); } });
 canvas.addEventListener('dblclick', e => {
+  if (linkAt(e.clientX, e.clientY)) return;   // a double-click on a link is just a click
   // if the first click of this double-click started a turn, take it back: the reader wanted to zoom
   if (lastClickTurn && simNow - lastClickTurn.at < 450) {
     const t = lastClickTurn.sheetTurn;
@@ -1310,7 +1320,7 @@ canvas.addEventListener('dblclick', e => {
 function zoomAtPoint(px, py) {
   const h = hitPage(px, py);
   if (!h) return false;
-  setZoom(pageFitZoom(), px, py);
+  setZoom(viewZoom(), px, py);
   const w = screenToWorld(px, py);
   focusWorld(view.offset + (h.side > 0 ? 0.5 : -0.5), w.y, view.vw / 2, py);
   return true;
@@ -1370,6 +1380,7 @@ addEventListener('keydown', e => {
   else if (k === 'Escape' && guide.on) { guideStop(); }
   else if ((k === 'ArrowRight' || k === 'PageDown') && !anyPanel()) { e.preventDefault();
     if (flip(1) && view.zoomTarget > 1.01) later(() => focusWorld(view.offset - 0.5, H2, view.vw / 2, 48), 30); }
+  else if ((k === 'Backspace' || (k === 'ArrowLeft' && e.altKey)) && backStack.length) { e.preventDefault(); goBack(); }
   else if ((k === 'ArrowLeft' || k === 'PageUp') && !anyPanel()) { e.preventDefault();
     if (flip(-1) && view.zoomTarget > 1.01) later(() => focusWorld(view.offset - 0.5, H2, view.vw / 2, 48), 30); }
   else if (k === 'ArrowDown' && view.zoomTarget > 1.01) { e.preventDefault(); panBy(0, -view.vh * 0.25); }
@@ -1377,7 +1388,7 @@ addEventListener('keydown', e => {
   else if (k === 'Home') goTo(0);
   else if (k === 'End') goTo(LAST);
   else if (k === '+' || k === '=') setZoom(view.zoomTarget * 1.4, pointer.x || null, pointer.y || null);
-  else if (k === 'z') setZoom(view.zoomTarget > 1.01 ? 1 : pageFitZoom(), pointer.x || null, pointer.y || null);
+  else if (k === 'z') { if (view.zoomTarget > 1.01) setZoom(1); else if (!zoomAtPoint(pointer.x, pointer.y)) setZoom(viewZoom()); }
   else if (k === '-' || k === '_') setZoom(view.zoomTarget / 1.4);
   else if (k === '0') setZoom(1);
   else if (k === 'Escape') { if (anyPanel()) closePanels(); else setZoom(1); }
@@ -1391,9 +1402,10 @@ addEventListener('keydown', e => {
 
 // ---------- UI ----------
 function folioText(k) {
+  const [l, r] = pagesOfSpread(k);
+  if (KIND === 'paper') return k === 0 ? `Page 1 of ${N_PAGES - (MAG.blank ? 1 : 0)}` : k === LAST ? `Page ${l} of ${N_PAGES - (MAG.blank ? 1 : 0)}` : `Pages ${l}–${MAG.blank && r === N_PAGES ? l : r} of ${N_PAGES - (MAG.blank ? 1 : 0)}`;
   if (k === 0) return 'Cover';
   if (k === LAST) return 'Back cover';
-  const [l, r] = pagesOfSpread(k);
   return `${l}–${r} of ${N_PAGES}`;
 }
 function articleAt(k) {
@@ -1426,19 +1438,179 @@ function thumbStyle(p, w) {
   const i = p - 1, sc = w / TH.w, h = Math.round(w * PAGE_H);
   return `width:${w}px;height:${h}px;background-image:url(&quot;${TH.url}&quot;);background-size:${TH.cols * TH.w * sc}px ${TH_ROWS * TH.h * sc}px;background-position:${-(i % TH.cols) * TH.w * sc}px ${-Math.floor(i / TH.cols) * TH.h * sc}px`;
 }
+const WORDS = {
+  magazine: { toc: 'In this issue', none: 'This magazine has no contents list, and no headlines could be found in it. Use All pages to browse it.' },
+  book: { toc: 'Contents', none: 'This book has no contents list, and no chapter titles could be found in it. Use All pages to browse it.' },
+  paper: { toc: 'Outline', none: 'No section headings could be found in this paper. Use All pages to browse it.' },
+};
 function buildToc() {
+  const W = WORDS[KIND] || WORDS.magazine;
+  $('toc').querySelector('.phead h2').textContent = W.toc; $('toc').setAttribute('aria-label', W.toc);
+  $('toc').classList.toggle('paper', KIND === 'paper');
   let h = '';
   for (const [sect, arts] of TOC) {
     if (sect) h += `<div class="sect">${esc(String(sect).toUpperCase())}</div>`;
-    for (const [p, title, by] of arts) {
+    const figs = sect === 'Figures and tables'; if (figs) h += '<div class="figs">';
+    for (const [p, title, by, depth, y] of arts) {
       const lab = MAG.label ? MAG.label(p) : p;
-      h += `<button class="art" data-p="${p}"><i style="${thumbStyle(p, 52)}"></i><span><b>${esc(title)}</b>${by ? `<small>${esc(by)}</small>` : ''}</span><em>${esc(lab)}</em></button>`;
+      const sub = KIND === 'paper' && depth > 0;
+      h += `<button class="art${sub ? ' sub' : ''}${sub && depth > 1 ? ' d2' : ''}" data-p="${p}"${y != null ? ` data-y="${y}"` : ''}>${KIND === 'paper' ? '' : `<i style="${thumbStyle(p, 52)}"></i>`}<span><b>${esc(title)}</b>${by ? `<small>${esc(by)}</small>` : ''}</span><em>${esc(lab)}</em></button>`;
     }
   }
-  if (!h) h = '<p class="empty">This magazine has no contents list. Use All pages to browse it.</p>';
+  h = h.replace(/<div class="figs">([^]*)$/, (m, rest) => '<div class="figs">' + rest + '</div>');
+  if (!h) h = `<p class="empty">${esc(W.none)}</p>`;
   $('tocList').innerHTML = h;
-  $('tocList').addEventListener('click', e => { const b = e.target.closest('.art'); if (!b) return; closePanels(); setZoom(1); goTo(spreadOfPage(+b.dataset.p)); });
 }
+$('tocList').addEventListener('click', e => {
+  const b = e.target.closest('.art'); if (!b) return; closePanels();
+  const p = +b.dataset.p, y = b.dataset.y != null ? +b.dataset.y : null;
+  if (KIND === 'paper' && y != null) { const cap = !!b.closest('.figs'); pushBack(); jumpTo(p, y, { zoom: true, anchor: cap ? 'caption' : null, mark: [0.04, Math.max(0, y - 0.006), 0.96, y + (cap ? 0.045 : 0.03)] }); return; }
+  setZoom(1); goTo(spreadOfPage(p));
+});
+
+// ---------- Links inside the PDF: citations, figures, sections, web addresses ----------
+let LINKS = {};
+Promise.resolve(MAG.links ? MAG.links() : {}).then(j => { LINKS = j || {}; }).catch(() => {});
+const backStack = [];
+function pageUV(px, py) {
+  const h = hitPage(px, py); if (!h) return null;
+  if (turns.some(t => t.mode !== 'peek')) return null;
+  const k = settledSpread(); const [L, R] = pagesOfSpread(k);
+  const page = h.side < 0 ? L : R; if (!page) return null;
+  return { page, side: h.side, u: h.side < 0 ? 1 + h.x : h.x, v: (H2 - h.y) / PAGE_H };
+}
+function linkAt(px, py) {
+  if (anyPanel() || (window.LIB && LIB.isOpen())) return null;
+  const q = pageUV(px, py); if (!q) return null;
+  const ls = LINKS[q.page]; if (!ls) return null;
+  const pad = 0.002;
+  let best = null, area = 1e9;
+  for (const l of ls) if (q.u >= l[0] - pad && q.u <= l[2] + pad && q.v >= l[1] - pad && q.v <= l[3] + pad) { const a = (l[2] - l[0]) * (l[3] - l[1]); if (a < area) { area = a; best = l; } }
+  return best ? { l: best, page: q.page } : null;
+}
+function followLinkAt(px, py) {
+  const hit = linkAt(px, py); if (!hit) return false;
+  linkHover(null);
+  const l = hit.l;
+  if (typeof l[4] === 'string') { window.open(l[4], '_blank', 'noopener'); return true; }
+  const [, , , , tp, tv, tu, kind, box] = l;
+  pushBack();
+  jumpTo(tp, tv, { u: tu, mark: box || (tv != null ? [0.05, Math.max(0, tv - 0.005), 0.95, tv + 0.04] : null) });
+  return true;
+}
+function pushBack() {
+  backStack.push({ k: targetSpread(), z: view.zoomTarget, tx: view.txT, ty: view.tyT });
+  if (backStack.length > 40) backStack.shift();
+  showBack();
+}
+function showBack() {
+  const b = $('backPill'); if (!b) return;
+  const top = backStack[backStack.length - 1];
+  if (!top) { b.classList.remove('show'); return; }
+  const [l, r] = pagesOfSpread(top.k);
+  b.querySelector('span').textContent = top.k === 0 ? 'Back to the start' : `Back to page ${MAG.label ? (MAG.label(l || r) || (l || r)) : (l || r)}`;
+  b.classList.add('show');
+}
+function goBack() {
+  const s = backStack.pop(); showBack(); if (!s) return;
+  if (guide.on) guideStop();
+  const n = Math.abs(s.k - targetSpread());
+  if (n) { if (s.z <= 1.01) setZoom(1); goTo(s.k); }
+  later(() => { if (s.z > 1.01) { view.tween = null; view.zoomTarget = s.z; view.txT = s.tx; view.tyT = s.ty; pumpLoads(); updateZoomUI(); dirty = true; } else setZoom(1); }, n === 0 ? 0 : n <= 2 ? n * 110 + 480 : 6 * 85 + 650);
+}
+// go to a spot on a page; if reading zoomed in, keep reading zoomed in, with the spot near the top
+function jumpTo(p, v, opts = {}) {
+  p = Math.max(1, Math.min(N_PAGES, p));
+  const k = spreadOfPage(p), n = Math.abs(k - targetSpread());
+  const zoomed = view.zoomTarget > 1.01 || opts.zoom;
+  if (guide.on) guideStop();
+  if (n) goTo(k);
+  later(() => {
+    if (v != null && zoomed) {
+      const off = k === 0 ? -0.5 : k === LAST ? 0.5 : 0, cx = off + (p % 2 ? 0.5 : -0.5);
+      setZoom(Math.max(view.zoomTarget, viewZoom()));
+      // a figure's caption sits under the figure: land so the picture above it shows too
+      const sy = opts.anchor === 'caption' ? view.vh * 0.62 : Math.max(64, view.vh * 0.16);
+      focusWorld(cx, H2 - Math.max(0, v - 0.02) * PAGE_H, view.vw / 2, sy);
+    }
+    if (opts.mark) markBox(p, opts.mark);
+  }, n === 0 ? 0 : n <= 2 ? n * 110 + 480 : 6 * 85 + 650);
+}
+// a soft highlighter sweep over where the link landed
+const mark = { el: null, p: 0, box: null, until: 0 };
+function markBox(p, box) {
+  if (!mark.el) { mark.el = document.createElement('div'); mark.el.className = 'linkmark'; document.body.appendChild(mark.el); }
+  mark.p = p; mark.box = box; mark.until = simNow + 2600;
+  mark.el.classList.remove('on'); void mark.el.offsetWidth; mark.el.classList.add('on');
+  positionMark();
+}
+function positionMark() {
+  if (!mark.el || !mark.box) return;
+  if (simNow > mark.until) { mark.el.classList.remove('on'); mark.box = null; return; }
+  const k = settledSpread(), [L, R] = pagesOfSpread(k);
+  if (mark.p !== L && mark.p !== R) { mark.el.style.opacity = '0'; return; }
+  mark.el.style.opacity = '';
+  const ox = view.offset + (mark.p === R ? 0 : -1), b = mark.box;
+  const a = worldToScreen(ox + b[0], H2 - b[1] * PAGE_H), c = worldToScreen(ox + b[2], H2 - b[3] * PAGE_H);
+  mark.el.style.transform = `translate(${a.x.toFixed(1)}px,${a.y.toFixed(1)}px)`;
+  mark.el.style.width = Math.max(4, c.x - a.x).toFixed(1) + 'px'; mark.el.style.height = Math.max(4, c.y - a.y).toFixed(1) + 'px';
+}
+// hovering a link shows where it goes: a clipping of the target (the reference, the figure), or the web address
+const peekCard = { el: null, key: null, t: null, bm: new Map() };
+function pageBitmap(p) {
+  if (!peekCard.bm.has(p)) { peekCard.bm.set(p, Promise.resolve(MAG.load(2, p)).catch(() => null)); if (peekCard.bm.size > 6) peekCard.bm.delete(peekCard.bm.keys().next().value); }
+  return peekCard.bm.get(p);
+}
+function linkHover(hit, px, py) {
+  const key = hit ? hit.page + ':' + hit.l.slice(0, 4).join(',') : null;
+  if (key === peekCard.key) { if (hit && peekCard.el && peekCard.el.classList.contains('show')) placePeek(px, py); return; }
+  peekCard.key = key; if (peekCard.t) { clearTimeout(peekCard.t); peekCard.t = null; }
+  if (peekCard.el) peekCard.el.classList.remove('show');
+  if (!hit) return;
+  peekCard.t = setTimeout(() => showPeek(hit, px, py, key), 260);
+}
+async function showPeek(hit, px, py, key) {
+  if (!peekCard.el) { peekCard.el = document.createElement('div'); peekCard.el.className = 'linkpeek'; peekCard.el.setAttribute('role', 'tooltip'); document.body.appendChild(peekCard.el); }
+  const el = peekCard.el, l = hit.l;
+  el.textContent = '';
+  const head = document.createElement('div'); head.className = 'lphead'; el.appendChild(head);
+  if (typeof l[4] === 'string') {
+    let host = l[4]; try { const u = new URL(l[4]); host = u.protocol === 'mailto:' ? u.pathname : u.host + (u.pathname.length > 1 ? u.pathname : ''); } catch (e) {}
+    head.textContent = 'Opens in a new tab';
+    const t = document.createElement('div'); t.className = 'lpurl'; t.textContent = host.length > 80 ? host.slice(0, 78) + '…' : host; el.appendChild(t);
+  } else {
+    const [, , , , tp, tv, , kind, box] = l;
+    const what = { cite: 'Reference', fig: 'Figure', eq: 'Equation', sec: 'Section' }[kind] || 'Link';
+    const lab = MAG.label ? (MAG.label(tp) || tp) : tp;
+    head.innerHTML = `<b></b><span></span>`; head.querySelector('b').textContent = what; head.querySelector('span').textContent = `page ${lab} · click to go there`;
+    if (box) {
+      const bm = await pageBitmap(tp);
+      if (peekCard.key !== key) return;
+      if (bm) {
+        const W = bm.width, H = bm.height, sx = box[0] * W, sy = box[1] * H, sw = (box[2] - box[0]) * W, sh = (box[3] - box[1]) * H;
+        const maxW = Math.min(460, innerWidth - 40), maxH = 300;
+        const sc = Math.min(maxW / sw, maxH / sh, kind === 'fig' ? 1 : 0.8);
+        const c = document.createElement('canvas'); const dpr = Math.min(2, devicePixelRatio || 1);
+        c.width = Math.round(sw * sc * dpr); c.height = Math.round(sh * sc * dpr); c.style.width = Math.round(sw * sc) + 'px'; c.style.height = Math.round(sh * sc) + 'px';
+        const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(bm, sx, sy, sw, sh, 0, 0, c.width, c.height);
+        el.appendChild(c);
+      }
+    }
+  }
+  if (peekCard.key !== key) return;
+  el.classList.add('show'); placePeek(px, py);
+}
+function placePeek(px, py) {
+  const el = peekCard.el; if (!el) return;
+  const r = el.getBoundingClientRect();
+  let x = px + 16, y = py + 20;
+  if (x + r.width > innerWidth - 12) x = Math.max(12, px - r.width - 16);
+  if (y + r.height > innerHeight - 12) y = Math.max(12, py - r.height - 16);
+  el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
+}
+if ($('backPill')) $('backPill').addEventListener('click', goBack);
+// The library fills in contents and links for items added before they existed
+window.READER = { refresh({ toc, kind, links }) { if (toc) TOC = toc; if (kind) KIND = kind; if (links) LINKS = links; buildToc(); updateUI(); } };
 function buildGrid() {
   let h = '';
   for (let k = 0; k <= LAST; k++) {
@@ -1613,5 +1785,5 @@ if (REC) {
   window.__advance = ms => { for (const a of document.getAnimations()) { if (a.playState === 'running' || a.__rec) { if (!a.__rec) { a.__rec = true; a.pause(); } a.currentTime = (a.currentTime || 0) + ms; } } const n = Math.max(1, Math.round(ms / (1000 / 60))); for (let i = 0; i < n; i++) update(ms / 1000 / n); render(); };
   window.__state = () => ({ spread: targetSpread(), turns: turns.length, zoom: view.zoom, inflight });
 } else requestAnimationFrame(frame);
-window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2 };
+window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2, links: () => LINKS, PAGE_H, settledSpread };
 }
