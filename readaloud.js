@@ -248,7 +248,7 @@ function align(sent, pcm, sr) {
 }
 
 // ---------- the session ----------
-const S = { gen: 0, on: false, playing: false, list: [], idx: 0, built: -1, tail: [], building: false, src: null, t0: 0, dur: 0, epoch: 0, device: '', expect: null, cur: null };
+const S = { gen: 0, seeking: false, on: false, playing: false, list: [], idx: 0, built: -1, tail: [], building: false, src: null, t0: 0, dur: 0, epoch: 0, device: '', expect: null, cur: null };
 let ctx = null, sink = null, mediaEl = null;
 function audio() {
   if (ctx) return ctx;
@@ -299,7 +299,7 @@ async function ensureAhead() {
 }
 function resetList() {
   S.epoch++; S.gen++; cancelAll(); stopSource();
-  S.list = []; S.idx = 0; S.tail = []; S.built = -1; S.building = false; S.cur = null;
+  S.list = []; S.idx = 0; S.tail = []; S.built = -1; S.building = false; S.seeking = false; S.cur = null;
 }
 function partOf(l, st) { const cy = (l.box[1] + l.box[3]) / 2, h = (st.r[3] - st.r[1]) / st.parts; return Math.max(0, Math.min(st.parts - 1, Math.floor((cy - st.r[1]) / h))); }
 function stopIndexFor(l, stops = guide.stops) {
@@ -309,9 +309,14 @@ function stopIndexFor(l, stops = guide.stops) {
 }
 // start reading at a guided-reading stop (or a remembered line, or the start of spread k)
 async function seekTo(k, stop, at) {
-  resetList(); const ep = S.epoch;
+  resetList(); const ep = S.epoch, gen = S.gen;
   S.built = k - 1;
-  await buildFrom(k); if (ep !== S.epoch) return;
+  // hold the build lock while the jump builds its spreads, so nothing else (a voice change starting
+  // playback, say) builds the same spread a second time; a newer jump (S.gen) takes over instead
+  S.building = true; S.seeking = true;
+  let i = -1;
+  try {
+  await buildFrom(k); if (gen !== S.gen) return;
   const atLine = l => at && l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004;
   const inStop = l => stop && stop.kind === 'col' && l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
   const find = () => {
@@ -320,18 +325,20 @@ async function seekTo(k, stop, at) {
     if (i < 0) i = S.list.findIndex(s => !s.art && s.lines.some(inStop));
     return i;
   };
-  let i = find();
+  i = find();
   // the place asked for may sit in a sentence that runs over the page: finish that sentence first
   const tailHas = () => S.tail.some(l => atLine(l.full || l) || inStop(l.full || l));
   for (let n = 0; i < 0 && n < 3 && S.built < R.LAST && tailHas(); n++) {
-    await buildFrom(S.built + 1); if (ep !== S.epoch) return;
+    await buildFrom(S.built + 1); if (gen !== S.gen) return;
     i = find();
   }
+  } finally { if (gen === S.gen) S.building = S.seeking = false; }
   if (i > 0) S.list.splice(0, i);
   quickStart();
   S.idx = 0;
-  await ensureAhead();
-  if (ep === S.epoch && S.playing) playNext();
+  await ensureAhead(); if (gen !== S.gen) return;
+  // a skip or a voice change during the jump left a player waiting: replace it with one from here
+  if (S.playing) { if (ep !== S.epoch) S.epoch++; playNext(); }
 }
 // the first thing said after a jump is kept short, so the voice starts almost at once
 function quickStart() {
@@ -348,9 +355,9 @@ async function playNext() {
   const ep = S.epoch;
   await ensureAhead();
   if (ep !== S.epoch || !S.playing) return;
-  const it = S.list[S.idx];
+  const it = S.seeking ? null : S.list[S.idx];      // while a jump is finding its place, wait
   if (!it) {
-    if (S.built >= R.LAST && !S.building) { finish(); return; }
+    if (S.built >= R.LAST && !S.building && !S.seeking) { finish(); return; }
     setTimeout(() => { if (ep === S.epoch) playNext(); }, 200); return;
   }
   if (it.art) {            // a spread of pictures: turn to it, let it be seen, move on
