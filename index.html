@@ -30,6 +30,7 @@
     <button id="bToc" class="tool" aria-label="Contents (C)" title="Contents (C)"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13"/></svg><span>Contents</span></button>
     <button id="bGrid" class="tool" aria-label="All pages (G)" title="All pages (G)"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/></svg></button>
     <button id="bRead" class="tool read" aria-label="Guided reading (R)" aria-pressed="true" title="Guided reading (R)"><svg viewBox="0 0 24 24"><path d="M12 6.5C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5zM12 6.5v13"/></svg><span>Guided</span><i class="sw" aria-hidden="true"></i></button>
+    <button id="bListen" class="tool listen" aria-label="Read aloud (A)" aria-pressed="false" title="Read aloud (A)"><svg viewBox="0 0 24 24"><path d="M4.5 14v-2a7.5 7.5 0 0115 0v2"/><rect x="3.5" y="13.5" width="4" height="6.5" rx="1.6"/><rect x="16.5" y="13.5" width="4" height="6.5" rx="1.6"/></svg><span>Listen</span></button>
     <span class="sep"></span>
     <button id="bPrev" class="tool" aria-label="Previous page"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div id="folio" class="folio">Cover</div>
@@ -69,7 +70,20 @@
   <span id="zoomPct">200%</span><button id="bZoomReset" class="link">Fit spread <kbd>Esc</kbd></button>
 </div>
 
-<div id="hint" class="hint" hidden><span><b>Drag a corner</b> or press <kbd>→</kbd> to turn</span><span>Press <kbd>Space</kbd> or double-click a column to <b>read</b></span><span><b>Guided</b> switch in the toolbar for plain zoom</span></div>
+<div id="hint" class="hint" hidden><span><b>Drag a corner</b> or press <kbd>→</kbd> to turn</span><span>Press <kbd>Space</kbd> or double-click a column to <b>read</b>, <kbd>A</kbd> to <b>listen</b></span><span><b>Guided</b> switch in the toolbar for plain zoom</span></div>
+<div id="listenBar" class="listenbar" role="region" aria-label="Read aloud" hidden>
+  <button id="laBack" class="tool" aria-label="Previous sentence (←)" title="Previous sentence (←)"><svg viewBox="0 0 24 24"><path d="M11.5 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
+  <button id="laPlay" class="tool" aria-label="Pause (Space)"><svg viewBox="0 0 24 24"><path class="pz" d="M8 5.5v13M16 5.5v13"/><path class="py" d="M7.5 5.2v13.6L19 12z"/></svg></button>
+  <button id="laFwd" class="tool" aria-label="Next sentence (→)" title="Next sentence (→)"><svg viewBox="0 0 24 24"><path d="M12.5 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
+  <div class="lainfo"><span id="laStatus">Getting the voice ready…</span><span class="labar"><i id="laProg"></i></span></div>
+  <div class="lavoice">
+    <button id="laVoiceBtn" class="tool" aria-haspopup="menu" aria-expanded="false"><span id="laVoiceName">Heart</span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+    <div id="laVoices" class="lamenu" role="menu" hidden></div>
+  </div>
+  <label class="laspeed" title="Reading speed"><input id="laSpeed" type="range" min="0.8" max="1.5" step="0.05" value="1" aria-label="Reading speed"><output id="laSpeedV">1.0×</output></label>
+  <button id="laClose" class="tool" aria-label="Stop reading aloud"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</div>
+<div id="laMarks" class="lamarks" aria-hidden="true"></div>
 <div id="readHint" class="readhint" aria-live="polite"><span class="rpos"></span><span class="rbar"><i></i></span><span class="rkeys"><kbd>Space</kbd> next <kbd>⇧ Space</kbd> back <kbd>Esc</kbd> spread</span></div>
 <button id="backPill" class="backpill" aria-label="Go back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span>Back</span><kbd>⌫</kbd></button>
 <div id="loader"><div class="lcover"></div><div class="lbar"><i></i></div><p>Opening the magazine…</p></div>

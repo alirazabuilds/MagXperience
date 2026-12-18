@@ -1397,6 +1397,7 @@ addEventListener('keydown', e => {
   else if (k === 'f') toggleFull();
   else if (k === 'm') setLook(LOOKS[(LOOKS.indexOf(look.name) + 1) % LOOKS.length]);
   else if (k === 's') toggleSound();
+  else if (k === 'a' && window.READ) { e.preventDefault(); READ.toggle(); }
   else if (k === 'n' && look.name === 'gallery') setNight(!night.on);
 });
 
@@ -1786,4 +1787,9 @@ if (REC) {
   window.__state = () => ({ spread: targetSpread(), turns: turns.length, zoom: view.zoom, inflight });
 } else requestAnimationFrame(frame);
 window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2, links: () => LINKS, PAGE_H, settledSpread };
+// hooks for read-aloud (readaloud.js)
+window.__read = { MAG, LAST, guide, view, turns, flip, worldToScreen, pageRectWorld, pagesOfSpread, targetSpread, settledSpread,
+  stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel,
+  busy: () => turns.length > 0 || pointer.down };
+{ const s = document.createElement('script'); s.src = 'readaloud.js'; document.body.appendChild(s); }
 }

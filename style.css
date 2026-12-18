@@ -334,3 +334,37 @@ body.night .linkpeek canvas{filter:brightness(.82) sepia(.25)}
 .laddlinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .laddlinks .lbtn{flex:1 1 auto;white-space:nowrap;font-size:12.5px;padding:6px 10px}
 .lcard.add .lconfirm{position:static;aspect-ratio:auto;margin-top:10px}
+/* read aloud: a quiet player above the toolbar, a soft wash on the sentence, a glowing word */
+.listenbar{position:fixed;z-index:7;left:50%;top:8px;transform:translate(-50%,-10px);display:flex;align-items:center;gap:4px;padding:5px 8px;border-radius:14px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 8px 28px rgba(27,27,31,.12);opacity:0;transition:opacity .3s,transform .3s;max-width:calc(100% - 28px)}
+.listenbar.show{opacity:1;transform:translate(-50%,0)}
+.listenbar #laPlay{width:40px;height:40px;border-radius:50%;background:var(--accent);color:var(--bg);opacity:1;justify-content:center;padding:0}
+.listenbar #laPlay svg{width:18px;height:18px;fill:currentColor;stroke:currentColor}
+.listenbar #laPlay .pz{fill:none;stroke-width:2.6}
+.listenbar .py{display:inline}.listenbar .pz{display:none}
+.listenbar.playing .py{display:none}.listenbar.playing .pz{display:inline}
+.lainfo{display:flex;flex-direction:column;gap:5px;width:230px;padding:0 8px}
+#laStatus{font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.labar{height:3px;border-radius:2px;background:rgba(27,27,31,.12);overflow:hidden}
+.labar i{display:block;height:100%;width:0;background:var(--accent)}
+.lavoice{position:relative}
+#laVoiceBtn span{font-weight:600}
+.lamenu{position:absolute;top:calc(100% + 10px);left:50%;transform:translateX(-50%);min-width:190px;padding:6px;border-radius:12px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 12px 32px rgba(27,27,31,.16);display:grid;gap:2px}
+.lamenu button{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border:0;background:none;padding:8px 10px;border-radius:8px;cursor:pointer;text-align:left;font-size:13.5px}
+.lamenu button small{color:var(--mute);font-size:12px}
+.lamenu button:hover{background:var(--hover)}
+.lamenu button[aria-checked=true]{background:var(--hover)}
+.lamenu button[aria-checked=true] b::before{content:"✓ ";font-weight:700}
+.laspeed{display:flex;align-items:center;gap:6px;padding:0 6px;font-size:12.5px;color:var(--mute)}
+.laspeed input{width:84px;accent-color:var(--accent)}
+.laspeed output{min-width:34px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.tool.listen[aria-pressed=true]{opacity:1;background:var(--hover)}
+.lamarks{position:fixed;inset:0;z-index:2;pointer-events:none;overflow:hidden}
+.lamarks i,.lamarks b{position:absolute;left:0;top:0;display:none;border-radius:4px;will-change:transform}
+.lamarks i{background:rgba(255,214,102,.26);mix-blend-mode:multiply}
+.lamarks b{display:block;opacity:0;border-radius:5px;background:rgba(255,190,40,.55);mix-blend-mode:multiply;box-shadow:0 0 0 1px rgba(214,150,0,.18);transition:transform .12s cubic-bezier(.3,.7,.3,1),width .12s,height .12s,opacity .2s}
+.lamarks b.jump{transition:opacity .2s}
+body.night .lamarks i,body[data-look=candle] .lamarks i{background:rgba(255,200,120,.13);mix-blend-mode:screen}
+body.night .lamarks b,body[data-look=candle] .lamarks b{background:rgba(255,196,110,.30);mix-blend-mode:screen;box-shadow:none}
+body.listening .readhint{opacity:0!important}
+@media (max-width:760px){.lainfo{width:120px}.laspeed input{width:60px}}
+@media (prefers-reduced-motion:reduce){.lamarks b{transition:opacity .2s}}
