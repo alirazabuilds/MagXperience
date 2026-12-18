@@ -170,6 +170,11 @@ async function magFromMeta(m) {
       }
       return createImageBitmap(await refBlob(ref));
     },
+    // text of one page for read-aloud, straight from the stored PDF
+    async text(p) {
+      if (!m.pdf || !m.map || !m.map[p - 1]) return null;
+      const mod = await imp(); return mod.pageText(async () => new Uint8Array(await (await refBlob(m.pdf)).arrayBuffer()), m.id, m.map[p - 1]);
+    },
     regions: () => m.regions ? refBlob(m.regions).then(b => b.text()).then(t => JSON.parse(t)) : {},
     links: () => m.links ? refBlob(m.links).then(b => b.text()).then(t => JSON.parse(t)).catch(() => ({})) : Promise.resolve({}),
   };

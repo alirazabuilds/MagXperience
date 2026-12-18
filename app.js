@@ -1312,7 +1312,10 @@ canvas.addEventListener('dblclick', e => {
     else later(() => zoomAtPoint(e.clientX, e.clientY), 260);
     return;
   }
-  if (guide.on) { guideStop(); return; }
+  if (guide.on) {   // while listening, a double-click on a column reads from there instead of stopping
+    if (document.body.classList.contains('listening') && guideAt(e.clientX, e.clientY)) return;
+    guideStop(); return;
+  }
   if (view.zoomTarget > 1.01) { setZoom(1); return; }
   if (prefs.guided && guideAt(e.clientX, e.clientY)) return;
   zoomAtPoint(e.clientX, e.clientY);
@@ -1397,6 +1400,7 @@ addEventListener('keydown', e => {
   else if (k === 'f') toggleFull();
   else if (k === 'm') setLook(LOOKS[(LOOKS.indexOf(look.name) + 1) % LOOKS.length]);
   else if (k === 's') toggleSound();
+  else if (k === 'a' && window.READ) { e.preventDefault(); READ.toggle(); }
   else if (k === 'n' && look.name === 'gallery') setNight(!night.on);
 });
 
@@ -1791,4 +1795,9 @@ if (REC) {
   window.__state = () => ({ spread: targetSpread(), turns: turns.length, zoom: view.zoom, inflight });
 } else requestAnimationFrame(frame);
 window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2, links: () => LINKS, PAGE_H, settledSpread };
+// hooks for read-aloud (readaloud.js)
+window.__read = { MAG, LAST, guide, view, turns, flip, worldToScreen, pageRectWorld, pagesOfSpread, targetSpread, settledSpread,
+  stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel,
+  busy: () => turns.length > 0 || pointer.down };
+{ const s = document.createElement('script'); s.src = 'readaloud.js'; document.body.appendChild(s); }
 }

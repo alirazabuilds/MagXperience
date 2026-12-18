@@ -3,9 +3,10 @@
 A magazine shelf for PDF magazines. Pages turn like real paper (WebGL page curl), with guided column-by-column reading, zoom, and five reading looks (Gallery, Antique, Candlelight, Sunday, Newsprint).
 
 - **Magazines and books**, each on its own shelf. Add several PDFs at once; they are converted in the background and the work resumes if the tab is reloaded.
+- **Read aloud** (headphones button or A): a natural AI voice (Kokoro, 8 voices) reads to you, running on your own computer, free, with no account or key. The camera follows the column being read, each word lights up as it is spoken, and pages turn by themselves. The voice downloads once (about 90 MB, or about 310 MB on a graphics card) and then works offline. While listening: Space pauses, ← → skip a sentence, ↑ ↓ jump a column, Esc stops; laptop media keys work too.
 - **Night reading** for the Gallery look (moon button or N): a dim, warm page on a dark desk, never inverted.
 - **No server, no account.** Open the page, add a PDF. It is turned into pages inside your browser and saved in that browser's storage (IndexedDB). Nothing is uploaded anywhere.
 - **Works offline** once it has been opened, and can be installed as an app (Chrome or Edge: install icon in the address bar).
 - This repository holds only the app's code. No magazines are included.
 
-Keys: ← → turn pages, Space guided reading, C contents, G all pages, M reading look, L library, F full screen.
+Keys: ← → turn pages, Space guided reading, A read aloud, C contents, G all pages, M reading look, L library, F full screen.
