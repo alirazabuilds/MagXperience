@@ -87,6 +87,13 @@ function synth(text) {
   dispatch();
   return { id, p };
 }
+// a queued sentence nobody needs any more (skipped past): take it out of the queue before a worker starts it
+function drop(it) {
+  if (!it.job || it.res) return;
+  const q = jobs.findIndex(j => j.id === it.job.id);
+  if (q >= 0) { jobs.splice(q, 1); const r = waiting.get(it.job.id); waiting.delete(it.job.id); if (r) r(null); }
+  it.job = null;
+}
 function cancelAll() {
   jobs.length = 0;
   for (const r of waiting.values()) r(null); waiting.clear();
@@ -241,7 +248,7 @@ function align(sent, pcm, sr) {
 }
 
 // ---------- the session ----------
-const S = { on: false, playing: false, list: [], idx: 0, built: -1, tail: [], building: false, src: null, t0: 0, dur: 0, epoch: 0, device: '', expect: null, cur: null };
+const S = { gen: 0, on: false, playing: false, list: [], idx: 0, built: -1, tail: [], building: false, src: null, t0: 0, dur: 0, epoch: 0, device: '', expect: null, cur: null };
 let ctx = null, sink = null, mediaEl = null;
 function audio() {
   if (ctx) return ctx;
@@ -258,9 +265,9 @@ function audio() {
 function out() { return sink || audio().destination; }
 
 async function buildFrom(k) {     // add spread k's sentences to the playlist
-  const ep = S.epoch;
+  const gen = S.gen;
   const lines = await spreadLines(k);
-  if (ep !== S.epoch) return;
+  if (gen !== S.gen) return;
   S.built = k;
   const final = k >= R.LAST;
   if (!lines.length) {
@@ -278,11 +285,12 @@ async function buildFrom(k) {     // add spread k's sentences to the playlist
   for (const ws of r.sentences) S.list.push(sentenceOf(ws));
 }
 async function ensureAhead() {
-  const ep = S.epoch;
+  // S.gen changes only when the playlist is thrown away (a jump), not on a skip or a voice change
+  const gen = S.gen;
   while (S.on && S.list.length - S.idx < AHEAD + 1 && S.built < R.LAST && !S.building) {
     S.building = true;
-    try { await buildFrom(S.built + 1); } finally { if (ep === S.epoch) S.building = false; }
-    if (ep !== S.epoch) return;      // a jump started a new playlist meanwhile: leave it alone
+    try { await buildFrom(S.built + 1); } finally { if (gen === S.gen) S.building = false; }
+    if (gen !== S.gen) return;      // a jump started a new playlist meanwhile: leave it alone
   }
   for (let i = S.idx; i < Math.min(S.list.length, S.idx + AHEAD); i++) {   // a few sentences made ahead of the voice
     const it = S.list[i]; if (it.art || it.job) continue;
@@ -290,7 +298,7 @@ async function ensureAhead() {
   }
 }
 function resetList() {
-  S.epoch++; cancelAll(); stopSource();
+  S.epoch++; S.gen++; cancelAll(); stopSource();
   S.list = []; S.idx = 0; S.tail = []; S.built = -1; S.building = false; S.cur = null;
 }
 function partOf(l, st) { const cy = (l.box[1] + l.box[3]) / 2, h = (st.r[3] - st.r[1]) / st.parts; return Math.max(0, Math.min(st.parts - 1, Math.floor((cy - st.r[1]) / h))); }
@@ -537,6 +545,7 @@ function skip(dir) {
   if (dir < 0 && into < 1.2) S.idx = Math.max(0, S.idx - 1);   // a tap goes back one; later in a sentence it starts it again
   else if (dir > 0) S.idx = Math.min(S.list.length, S.idx + 1);
   S.cur = null; S.epoch++;
+  for (let i = 0; i < S.idx; i++) drop(S.list[i]);
   if (!S.playing) { S.playing = true; setPlayIcon(true); audio().resume(); }
   playNext();
 }
