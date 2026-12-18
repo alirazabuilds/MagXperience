@@ -302,12 +302,20 @@ async function seekTo(k, stop, at) {
   resetList(); const ep = S.epoch;
   S.built = k - 1;
   await buildFrom(k); if (ep !== S.epoch) return;
-  let i = -1;
-  if (at) i = S.list.findIndex(s => !s.art && s.lines.some(l => l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004));
-  if (i < 0 && stop && stop.kind === 'col') {
-    const inStop = l => l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
-    i = S.list.findIndex(s => !s.art && inStop(s.lines[0]));
+  const atLine = l => at && l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004;
+  const inStop = l => stop && stop.kind === 'col' && l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
+  const find = () => {
+    let i = at ? S.list.findIndex(s => !s.art && s.lines.some(atLine)) : -1;
+    if (i < 0) i = S.list.findIndex(s => !s.art && inStop(s.lines[0]));
     if (i < 0) i = S.list.findIndex(s => !s.art && s.lines.some(inStop));
+    return i;
+  };
+  let i = find();
+  // the place asked for may sit in a sentence that runs over the page: finish that sentence first
+  const tailHas = () => S.tail.some(l => atLine(l.full || l) || inStop(l.full || l));
+  for (let n = 0; i < 0 && n < 3 && S.built < R.LAST && tailHas(); n++) {
+    await buildFrom(S.built + 1); if (ep !== S.epoch) return;
+    i = find();
   }
   if (i > 0) S.list.splice(0, i);
   quickStart();

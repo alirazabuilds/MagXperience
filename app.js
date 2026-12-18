@@ -1312,7 +1312,10 @@ canvas.addEventListener('dblclick', e => {
     else later(() => zoomAtPoint(e.clientX, e.clientY), 260);
     return;
   }
-  if (guide.on) { guideStop(); return; }
+  if (guide.on) {   // while listening, a double-click on a column reads from there instead of stopping
+    if (document.body.classList.contains('listening') && guideAt(e.clientX, e.clientY)) return;
+    guideStop(); return;
+  }
   if (view.zoomTarget > 1.01) { setZoom(1); return; }
   if (prefs.guided && guideAt(e.clientX, e.clientY)) return;
   zoomAtPoint(e.clientX, e.clientY);
