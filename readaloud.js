@@ -351,7 +351,12 @@ async function playNext() {
   if (sink && mediaEl.paused) mediaEl.play().catch(() => { if (!sink) return; try { src.disconnect(); src.connect(c.destination); } catch (e) {} sink = null; });
   const lag = sink ? 0.03 : 0;                       // the media element adds a little delay
   S.src = src; S.cur = it; S.t0 = c.currentTime + 0.05 + lag; S.dur = buf.duration;
-  src.onended = () => { if (S.src !== src) return; S.src = null; S.idx++; playNext(); };
+  src.onended = () => {
+    if (S.src !== src) return; S.src = null; S.idx++;
+    // keep the sound of only the last few sentences; going further back makes it again
+    for (let i = S.idx - 4; i >= 0 && (S.list[i].res || S.list[i].job); i--) { const o = S.list[i]; o.res = null; o.job = null; o.times = null; }
+    playNext();
+  };
   src.start(c.currentTime + 0.05);
   remember(it); status(nowText()); mediaMeta(it);
 }
@@ -376,7 +381,8 @@ function follow() {
   else { const wi = currentWord(); if (wi < 0) return; l = it.words[wi].line; }
   const k = R.targetSpread();
   if (l.k > k) { R.flip(1); return; }   // the text goes on over the page: turn it
-  if (l.k < k) return;                  // a page already turned is not chased back
+  if (l.k < k) { if (S.back) R.flip(-1); return; }   // only an explicit step back turns the page back
+  S.back = false;
   if (!guide.on || guide.spread !== k) {
     const idx = it.art ? 0 : Math.max(0, stopIndexFor(l, R.stopsForSpread(k)));
     R.guideStart(k, idx); S.expect = { k, idx: guide.idx };
@@ -493,6 +499,7 @@ function play(at) {
     const l = it.lines.find(x => x.k === k) || it.lines[0];
     const idx = Math.max(0, stopIndexFor(l, R.stopsForSpread(k)));
     if (!guide.on || guide.spread !== k || guide.idx !== idx) R.guideStart(k, idx);
+    S.back = it.k0 < k;                 // the sentence starts over on the page before: turn back to it
     S.expect = { k, idx: guide.idx }; playNext(); return;
   }
   if (!guide.on || guide.spread !== k) R.guideStart(k, 0);
@@ -510,6 +517,7 @@ function skip(dir) {
   if (!S.on || !S.list.length) return;
   const into = S.src ? nowT() : 0;
   stopSource();
+  S.back = true;
   if (dir < 0 && into < 1.2) S.idx = Math.max(0, S.idx - 1);   // a tap goes back one; later in a sentence it starts it again
   else if (dir > 0) S.idx = Math.min(S.list.length, S.idx + 1);
   S.cur = null; S.epoch++;

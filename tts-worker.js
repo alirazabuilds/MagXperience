@@ -1,8 +1,9 @@
 // Read-aloud voice: Kokoro-82M (Apache 2.0) running on this computer, inside a Web Worker.
 // The model (~90 MB, or ~310 MB for the faster graphics-card version) downloads once from Hugging Face
 // and is kept in the browser's cache, so later sessions start in a moment and work offline.
+// On localhost a copy in vendor/ is used if one is there (for offline tests); otherwise the CDN.
 const local = /^(localhost|127\.0\.0\.1)$/.test(self.location.hostname);
-const LIB = local ? new URL('./vendor/kokoro.web.js', self.location.href).href : 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';
+const CDN = 'https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/dist/kokoro.web.js';
 const MODEL = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 
 let tts = null, loading = null, device = 'wasm';
@@ -16,8 +17,10 @@ async function pickDevice(want) {
 function load(want) {
   if (loading) return loading;
   loading = (async () => {
-    const { KokoroTTS, env } = await import(LIB);
-    if (local) env.wasmPaths = new URL('./vendor/ort/', self.location.href).href;
+    let mod = null;
+    if (local) { try { mod = await import(new URL('./vendor/kokoro.web.js', self.location.href).href); mod.env.wasmPaths = new URL('./vendor/ort/', self.location.href).href; } catch (e) { mod = null; } }
+    if (!mod) mod = await import(CDN);
+    const { KokoroTTS } = mod;
     device = await pickDevice(want);
     const files = new Map();
     const progress_callback = p => {
