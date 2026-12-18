@@ -552,6 +552,7 @@ function skip(dir) {
 function restartHere() {             // voice or speed changed: say the current sentence again with it
   if (!S.on) return;
   S.epoch++; cancelAll(); stopSource();
+  S.back = true;                     // the sentence starts again, maybe on the spread before: let the page turn back
   for (const it of S.list) { it.job = null; it.res = null; it.times = null; }
   if (S.playing) playNext();
 }
