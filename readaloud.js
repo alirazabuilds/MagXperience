@@ -278,9 +278,11 @@ async function buildFrom(k) {     // add spread k's sentences to the playlist
   for (const ws of r.sentences) S.list.push(sentenceOf(ws));
 }
 async function ensureAhead() {
+  const ep = S.epoch;
   while (S.on && S.list.length - S.idx < AHEAD + 1 && S.built < R.LAST && !S.building) {
     S.building = true;
-    try { await buildFrom(S.built + 1); } finally { S.building = false; }
+    try { await buildFrom(S.built + 1); } finally { if (ep === S.epoch) S.building = false; }
+    if (ep !== S.epoch) return;      // a jump started a new playlist meanwhile: leave it alone
   }
   for (let i = S.idx; i < Math.min(S.list.length, S.idx + AHEAD); i++) {   // a few sentences made ahead of the voice
     const it = S.list[i]; if (it.art || it.job) continue;
@@ -408,13 +410,14 @@ function follow() {
 // the reader moved somewhere else (double-click, the strip, the toolbar arrows): read from there
 function watchUser() {
   if (!S.on || !S.expect || R.busy()) return;
-  if (!guide.on) { if (S.playing) pause('Paused'); S.expect = null; return; }
-  // a page turned by hand (toolbar, strip, a drag): read from the top of that spread
-  const tk = R.targetSpread(), it = S.cur;
-  if (it && tk !== guide.spread) {
-    const wi = currentWord(), lk = it.art ? it.k : wi >= 0 ? it.words[wi].line.k : it.k0;
+  // a page turned by hand (toolbar, strip, contents, a drag): read from the top of that spread.
+  // Those jumps can switch the guide off on the way (zooming out does), so check them first.
+  const tk = R.targetSpread(), it = S.cur || S.list[S.idx];
+  if (it && (!guide.on || tk !== guide.spread)) {
+    const wi = it === S.cur ? currentWord() : -1, lk = it.art ? it.k : wi >= 0 ? it.words[wi].line.k : it.k0;
     if (lk !== tk) { R.guideStart(tk, 0); S.expect = { k: tk, idx: guide.idx }; seekTo(tk, guide.stops[0]); return; }
   }
+  if (!guide.on) { if (S.playing) pause('Paused'); S.expect = null; return; }
   if (guide.spread !== S.expect.k || guide.idx !== S.expect.idx) {
     S.expect = { k: guide.spread, idx: guide.idx };
     seekTo(guide.spread, guide.stops[guide.idx]);
