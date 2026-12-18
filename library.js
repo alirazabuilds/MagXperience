@@ -56,8 +56,8 @@ const Local = (() => {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
       if (!window.indexedDB) return rej(new Error('no IndexedDB'));
-      const r = indexedDB.open('magxperience', 1);
-      r.onupgradeneeded = () => { const d = r.result; for (const s of ['blobs', 'mags', 'state', 'prefs']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
+      const r = indexedDB.open('magxperience', 2);
+      r.onupgradeneeded = () => { const d = r.result; for (const s of ['blobs', 'mags', 'state', 'prefs', 'jobs']) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s); };
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     });
     return dbp;
@@ -252,12 +252,14 @@ async function switchTo(id) {
 }
 
 // ---------- the shelf ----------
-let root = null, filter = 'reading', importing = null, confirmId = null, menuId = null, renameId = null;
+let root = null, filter = 'reading', confirmId = null, menuId = null, renameId = null;
+let shelf = ls.get('mag.shelf') === 'book' ? 'book' : 'magazine';
+const kindOf = m => (m && m.kind) || (m && m.n > 160 ? 'book' : 'magazine');
 function entries() {
   const list = [];
   const bst = stateOf(BUILTIN_ID);
-  if (!STANDALONE && !bst.hidden) list.push({ id: BUILTIN_ID, title: BUILTIN.title, issue: BUILTIN.issue, cover: BUILTIN.cover, n: BUILTIN.n, added: 0 });
-  for (const m of Object.values(cache.mags)) list.push({ id: m.id, title: m.title, issue: m.issue, coverRef: m.pages && m.pages[0], n: m.n, added: m.added || 0, meta: m });
+  if (!STANDALONE && !bst.hidden) list.push({ id: BUILTIN_ID, title: BUILTIN.title, issue: BUILTIN.issue, cover: BUILTIN.cover, n: BUILTIN.n, added: 0, kind: 'magazine' });
+  for (const m of Object.values(cache.mags)) list.push({ id: m.id, title: m.title, issue: m.issue, coverRef: m.pages && m.pages[0], n: m.n, added: m.added || 0, meta: m, kind: kindOf(m) });
   for (const e of list) { const s = stateOf(e.id); e.st = s; e.pct = s.last ? Math.min(1, (s.spread || 0) / s.last) : 0; e.finished = !!s.finished; e.read = s.read || 0; }
   list.sort((a, b) => (b.read || b.added) - (a.read || a.added));
   return list;
@@ -268,24 +270,28 @@ function build() {
   root.innerHTML = `
     <div class="lhead">
       <div><h2>Your library</h2><p class="lsub"></p></div>
-      <div class="ltabs" role="tablist">
+      <div class="ltabs lkinds" role="tablist" aria-label="Shelf">
+        <button role="tab" data-k="magazine">Magazines</button><button role="tab" data-k="book">Books</button>
+      </div>
+      <div class="ltabs" role="tablist" aria-label="Show">
         <button role="tab" data-f="reading">Reading</button><button role="tab" data-f="finished">Finished</button><button role="tab" data-f="all">All</button>
       </div>
       <button class="tool close" data-lclose aria-label="Close library (Esc)" title="Close (Esc)">${svg('M6 6l12 12M18 6L6 18')}</button>
     </div>
     <div class="lgrid" role="list"></div>
-    <input type="file" accept="application/pdf,.pdf" hidden id="libFile">
+    <input type="file" accept="application/pdf,.pdf" multiple hidden id="libFile">
     <div class="ldrop" aria-hidden="true"><div>${svg('M12 16V4M7 9l5-5 5 5M5 20h14')}<b>Drop to add to your library</b></div></div>`;
   document.body.appendChild(root);
   root.querySelector('[data-lclose]').onclick = close;
   root.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; render(); });
-  root.querySelector('#libFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) startImport(f); };
+  root.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { shelf = b.dataset.k; ls.set('mag.shelf', shelf); render(); });
+  root.querySelector('#libFile').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) enqueue(fs); };
   root.querySelector('.lgrid').addEventListener('click', onGridClick);
   let dragN = 0;
   root.addEventListener('dragenter', e => { if (hasFile(e)) { e.preventDefault(); dragN++; root.classList.add('dragging'); } });
   root.addEventListener('dragover', e => { if (hasFile(e)) e.preventDefault(); });
   root.addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; root.classList.remove('dragging'); } });
-  root.addEventListener('drop', e => { e.preventDefault(); dragN = 0; root.classList.remove('dragging'); const f = [...(e.dataTransfer.files || [])].find(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)); if (f) startImport(f); });
+  root.addEventListener('drop', e => { e.preventDefault(); dragN = 0; root.classList.remove('dragging'); const fs = [...(e.dataTransfer.files || [])]; if (fs.length) enqueue(fs); });
   root.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if (confirmId || menuId) { confirmId = menuId = null; render(); } else close(); } }, true);
   root.addEventListener('pointerdown', e => { if (menuId && !e.target.closest('.lmenu,.lmore')) { menuId = null; render(); } });
   // the reader button
@@ -315,7 +321,6 @@ function open() {
 }
 function close() {
   if (!isOpen() || !window.MAG) return;
-  if (importing && importing.phase !== 'done') { /* keep importing in the background */ }
   root.classList.remove('open'); document.body.classList.remove('libopen'); confirmId = menuId = null;
   setTimeout(() => { if (!root.classList.contains('open')) root.hidden = true; }, 320);
   const c = $('gl'); c && c.focus && c.focus({ preventScroll: true });
@@ -327,7 +332,11 @@ function fmtDate(t) { if (!t) return ''; const d = new Date(t), now = new Date()
 
 function render() {
   if (!root || root.hidden) return;
-  const all = entries();
+  const every = entries();
+  const nMag = every.filter(e => e.kind !== 'book').length, nBook = every.filter(e => e.kind === 'book').length;
+  root.querySelectorAll('[data-k]').forEach(b => { const on = b.dataset.k === shelf; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on));
+    const n = b.dataset.k === 'book' ? nBook : nMag; b.textContent = (b.dataset.k === 'book' ? 'Books' : 'Magazines') + (n ? ` · ${n}` : ''); });
+  const all = every.filter(e => (e.kind === 'book') === (shelf === 'book'));
   const nRead = all.filter(e => !e.finished).length, nFin = all.filter(e => e.finished).length;
   root.querySelectorAll('[data-f]').forEach(b => { b.classList.toggle('on', b.dataset.f === filter); b.setAttribute('aria-selected', String(b.dataset.f === filter));
     const n = b.dataset.f === 'reading' ? nRead : b.dataset.f === 'finished' ? nFin : all.length; b.textContent = b.dataset.f[0].toUpperCase() + b.dataset.f.slice(1) + (n ? ` · ${n}` : ''); });
@@ -337,10 +346,11 @@ function render() {
   const grid = root.querySelector('.lgrid');
   const focusId = document.activeElement && document.activeElement.closest && document.activeElement.closest('.lcard') ? document.activeElement.closest('.lcard').dataset.id : null;
   grid.textContent = '';
-  if (filter !== 'finished') grid.appendChild(addCard());
+  if (filter !== 'finished') { grid.appendChild(addCard()); for (const j of jobs) grid.appendChild(jobCard(j)); }
   for (const e of list) grid.appendChild(card(e));
-  if (!all.length && !importing) grid.appendChild(el('p', 'lempty', 'Your shelf is empty. Add a PDF magazine to start reading. It stays on this computer.'));
-  if (!list.length && filter === 'finished') { const p = el('p', 'lempty', 'Magazines you finish land here. Reach the back cover, or pick “Mark as finished” on a cover.'); grid.appendChild(p); }
+  const noun = shelf === 'book' ? 'book' : 'magazine';
+  if (!all.length && !jobs.length && filter !== 'finished') grid.appendChild(el('p', 'lempty', `No ${noun}s here yet. Add a PDF ${noun} to start reading. It stays on this computer.`));
+  if (!list.length && filter === 'finished') { const p = el('p', 'lempty', `${noun[0].toUpperCase() + noun.slice(1)}s you finish land here. Reach the back cover, or pick “Mark as finished” on a cover.`); grid.appendChild(p); }
   if (focusId) { const c = grid.querySelector(`.lcard[data-id="${CSS.escape(focusId)}"] button.lopen`); c && c.focus({ preventScroll: true }); }
 }
 function coverEl(e) {
@@ -354,6 +364,7 @@ function card(e) {
   const c = el('div', 'lcard'); c.dataset.id = e.id; c.setAttribute('role', 'listitem');
   if (e.id === current) c.classList.add('here');
   if (e.finished) c.classList.add('fin');
+  if (e.kind === 'book') c.classList.add('book');
   const ob = el('button', 'lopen'); ob.dataset.open = e.id;
   ob.setAttribute('aria-label', `${e.id === current ? 'Back to' : 'Open'} ${e.title}`);
   const cov = coverEl(e); ob.appendChild(cov);
@@ -365,7 +376,7 @@ function card(e) {
   meta.appendChild(el('b', null, e.title));
   if (e.issue) meta.appendChild(el('small', null, e.issue));
   const s = e.st;
-  const status = e.finished ? 'Finished' + (s.read ? ' · ' + fmtDate(s.read) : '') : s.spread ? `${Math.max(1, Math.round(e.pct * 100))}% read · ${fmtDate(s.read)}` : `Not started · ${e.n} pages`;
+  const status = e.finished ? 'Finished' + (s.read ? ' · ' + fmtDate(s.read) : '') : s.spread ? (e.kind === 'book' ? `Page ${Math.min(e.n, s.spread * 2)} of ${e.n} · ${fmtDate(s.read)}` : `${Math.max(1, Math.round(e.pct * 100))}% read · ${fmtDate(s.read)}`) : `Not started · ${e.n} pages`;
   meta.appendChild(el('span', 'lstat', status));
   c.appendChild(meta);
   const more = el('button', 'lmore'); more.dataset.more = e.id; more.setAttribute('aria-label', 'More for ' + e.title); more.setAttribute('aria-haspopup', 'menu'); more.innerHTML = svg('M6 12h.01M12 12h.01M18 12h.01');
@@ -377,6 +388,7 @@ function card(e) {
     if (s.spread && e.id !== current) item('start', 'Start from the cover');
     item(e.finished ? 'unfinish' : 'finish', e.finished ? 'Move back to Reading' : 'Mark as finished');
     if (e.id !== BUILTIN_ID) item('rename', 'Rename…');
+    if (e.id !== BUILTIN_ID) item('kind', e.kind === 'book' ? 'Move to Magazines' : 'Move to Books');
     item('remove', 'Remove from library…');
     meta.appendChild(m);
     setTimeout(() => { const f = m.querySelector('button'); f && f.focus(); }, 0);
@@ -405,24 +417,52 @@ function card(e) {
 }
 function addCard() {
   const c = el('div', 'lcard add'); c.setAttribute('role', 'listitem');
-  if (importing) {
-    c.classList.add('busy');
-    const box = el('div', 'lcov ladd');
-    if (importing.cover) box.style.backgroundImage = `url("${importing.cover}")`;
-    const ov = el('div', 'limp');
-    ov.appendChild(el('b', null, importing.error ? 'Couldn’t add it' : importing.phase === 'done' ? 'Added' : 'Adding…'));
-    ov.appendChild(el('span', null, importing.msg || ''));
-    if (!importing.error && importing.phase !== 'done') { const bar = el('div', 'lprog'); const i = el('i'); i.style.width = Math.round((importing.frac || 0) * 100) + '%'; bar.appendChild(i); ov.appendChild(bar); }
-    const b = el('button', 'lbtn', importing.error || importing.phase === 'done' ? 'OK' : 'Cancel'); b.dataset.act = importing.error || importing.phase === 'done' ? 'dismiss' : 'cancel-import'; ov.appendChild(b);
-    box.appendChild(ov); c.appendChild(box);
-    const meta = el('div', 'lmeta'); meta.appendChild(el('b', null, importing.title || 'New magazine')); meta.appendChild(el('small', null, importing.sub || '')); c.appendChild(meta);
-    return c;
-  }
-  const b = el('button', 'lopen'); b.dataset.act = 'add'; b.setAttribute('aria-label', 'Add a magazine (PDF)');
+  const noun = shelf === 'book' ? 'book' : 'magazine';
+  const b = el('button', 'lopen'); b.dataset.act = 'add'; b.setAttribute('aria-label', `Add ${noun}s (PDF)`);
   const box = el('div', 'lcov ladd');
-  box.innerHTML = `<div class="laddin">${svg('M12 5v14M5 12h14')}<b>Add a magazine</b><span>Drop a PDF here or click to choose one</span></div>`;
+  box.innerHTML = `<div class="laddin">${svg('M12 5v14M5 12h14')}<b>Add a ${noun}</b><span>Drop PDFs here or click to choose. You can add several at once.</span></div>`;
   b.appendChild(box); c.appendChild(b);
   return c;
+}
+function jobText(j) {
+  if (j.error) return j.error;
+  if (j.state === 'queued' || !j.total) return j.state === 'queued' ? 'Waiting its turn' : 'Opening the PDF…';
+  if (j.done < j.total) return `Turning page ${j.done} of ${j.total} into paper`;
+  return 'Binding it…';
+}
+function jobCard(j) {
+  const c = el('div', 'lcard busy'); c.dataset.job = j.id; c.setAttribute('role', 'listitem');
+  const box = el('div', 'lcov ladd'); if (j.plan) box.style.aspectRatio = `1 / ${j.plan.h}`;
+  if (j.cover) box.style.backgroundImage = `url("${j.cover}")`;
+  const ov = el('div', 'limp');
+  ov.appendChild(el('b', null, j.error ? 'Couldn’t add it' : j.state === 'queued' ? 'Queued' : 'Adding…'));
+  ov.appendChild(el('span', 'ljt', jobText(j)));
+  if (!j.error) { const bar = el('div', 'lprog'); const i = el('i'); i.style.width = (j.total ? Math.round(j.done / j.total * 100) : 0) + '%'; bar.appendChild(i); ov.appendChild(bar); }
+  const row = el('div', 'lrow');
+  if (j.error) { const r = el('button', 'lbtn', 'Try again'); r.dataset.act = 'retry-job'; r.dataset.id = j.id; row.appendChild(r); }
+  const x = el('button', 'lbtn', j.error ? 'Remove' : 'Cancel'); x.dataset.act = 'cancel-job'; x.dataset.id = j.id; row.appendChild(x);
+  ov.appendChild(row);
+  box.appendChild(ov); c.appendChild(box);
+  const meta = el('div', 'lmeta'); meta.appendChild(el('b', null, j.name.replace(/\.pdf$/i, '')));
+  meta.appendChild(el('small', null, (j.size / 1048576).toFixed(1) + ' MB' + (j.total ? ` · ${j.total} pages` : '') + (j.kind === 'book' ? ' · book' : '')));
+  c.appendChild(meta);
+  return c;
+}
+function updateJobCard(j) {
+  updateBadge();
+  if (!root || root.hidden) return;
+  const c = root.querySelector(`.lcard[data-job="${j.id}"]`);
+  if (!c || (j.cover && !c.querySelector('.lcov').style.backgroundImage)) { render(); return; }
+  c.querySelector('.ljt').textContent = jobText(j);
+  const i = c.querySelector('.lprog i'); if (i) i.style.width = (j.total ? Math.round(j.done / j.total * 100) : 0) + '%';
+  const h = c.querySelector('.limp b'); if (h) h.textContent = j.state === 'queued' ? 'Queued' : 'Adding…';
+}
+function updateBadge() {
+  const b = $('bLib'); if (!b) return; const sp = b.querySelector('span');
+  const live = jobs.filter(j => !j.error);
+  if (!live.length) { sp.textContent = 'Library'; b.classList.remove('adding'); return; }
+  const tot = live.reduce((a, j) => a + (j.total || 0), 0), done = live.reduce((a, j) => a + (j.done || 0), 0);
+  sp.textContent = `Library · adding ${live.length}${tot ? ' · ' + Math.floor(done / tot * 100) + '%' : ''}`; b.classList.add('adding');
 }
 function onGridClick(ev) {
   const t = ev.target.closest('button'); if (!t) return;
@@ -438,8 +478,9 @@ function onGridClick(ev) {
   if (act === 'rename') { menuId = null; renameId = id; render(); return; }
   if (act === 'cancel') { confirmId = renameId = null; render(); return; }
   if (act === 'confirm-remove') { confirmId = null; removeMag(id); return; }
-  if (act === 'cancel-import') { if (importing && importing.ctl) importing.ctl.abort(); return; }
-  if (act === 'dismiss') { importing = null; render(); return; }
+  if (act === 'kind') { menuId = null; const m = cache.mags[id]; if (m) { m.kind = kindOf(m) === 'book' ? 'magazine' : 'book'; saveCache(); render(); backendReady.then(b => b.saveMag(m)).catch(() => {}); } return; }
+  if (act === 'cancel-job') { cancelJob(id); return; }
+  if (act === 'retry-job') { const j = jobs.find(x => x.id === id); if (j) { j.error = null; j.state = 'queued'; saveJob(j); render(); kick(); } return; }
 }
 async function renameMag(id, name) {
   name = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120); renameId = null;
@@ -457,75 +498,135 @@ async function removeMag(id) {
   if (id === current) switchTo(STANDALONE ? latestId() : BUILTIN_ID);
 }
 
-// ---------- adding a magazine ----------
-async function startImport(file) {
-  if (importing && importing.phase !== 'done' && !importing.error) return;
-  if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { importing = { error: true, msg: 'That isn’t a PDF. Magazines need to be PDF files.', title: file.name }; render(); return; }
-  const ctl = new AbortController();
+// ---------- adding magazines and books: a queue that runs in the background and resumes ----------
+// Each PDF becomes a job saved in IndexedDB (the file, then each finished page), so a reload, a switch to
+// another magazine or a closed tab just picks it up again where it stopped.
+let jobs = [], running = false;
+const isPdf = f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
+function saveJob(j) { const { cover, ctl, ...rest } = j; return Local.put('jobs', j.id, rest).catch(() => {}); }
+async function loadJobs() {
+  try { jobs = Object.values(await Local.all('jobs')).sort((a, b) => a.added - b.added); } catch (e) { jobs = []; }
+  for (const j of jobs) { if (j.state === 'working') j.state = 'queued'; if (j.pages && j.pages[0]) refURL(j.pages[0]).then(u => { j.cover = u; updateJobCard(j); }); }
+  updateBadge(); render(); kick();
+}
+async function enqueue(files) {
+  const pdfs = files.filter(isPdf);
+  if (!pdfs.length) { flash('Only PDF files can be added.'); return; }
+  if (pdfs.length < files.length) flash('Skipped the files that aren’t PDFs.');
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
-  importing = { ctl, phase: 'start', frac: 0, title: file.name.replace(/\.pdf$/i, ''), msg: 'Opening the PDF…', sub: (file.size / 1048576).toFixed(1) + ' MB' };
-  filter = filter === 'finished' ? 'reading' : filter; render();
-  const uploaded = [];
+  if (filter === 'finished') filter = 'reading';
+  for (const f of pdfs) {
+    const j = { id: 'j' + uid(), name: f.name, size: f.size, added: Date.now(), state: 'queued', done: 0, total: 0, pages: [], thumbs: [], kind: shelf === 'book' ? 'book' : null };
+    try { j.fileRef = await Local.putBlob(f); } catch (e) { flash('There isn’t room to store that PDF in this browser.'); continue; }
+    jobs.push(j); await saveJob(j);
+  }
+  open(); render(); updateBadge(); kick();
+}
+function kick() {
+  if (running) return;
+  const j = jobs.find(x => x.state === 'queued');
+  if (!j) return;
+  running = true;
+  const go = async () => { try { await runJob(j); } finally { running = false; setTimeout(kick, 50); } };
+  if (navigator.locks && navigator.locks.request) {
+    // one tab converts at a time; holding the lock also keeps the browser from freezing a background tab
+    navigator.locks.request('magreader-import', { ifAvailable: true }, async lock => { if (!lock) { running = false; setTimeout(kick, 5000); return; } await go(); }).catch(() => { running = false; });
+  } else go();
+}
+async function runJob(j) {
+  const ctl = j.ctl = new AbortController();
+  j.state = 'working'; j.error = null; saveJob(j); updateJobCard(j);
+  let docs = null, mod = null;
   try {
     const b = await withTimeout(backendReady, 16000) || Local;
-    const store = b.kind === 'cloud' && !b.canUpload ? Local : b;
-    const mod = await import('./pdfimport.js');
-    const pages = []; const ups = []; let upDone = 0, total = 0;
-    const put = blob => { const p = store.putBlob(blob).then(r => { uploaded.push(r); upDone++; tick(); return r; }); ups.push(p); return p; };
-    let rendered = 0;
-    const tick = () => { if (!total) return; importing.frac = (rendered * 0.6 + upDone * 0.4) / (total + 0.0001) / 1;
-      importing.msg = rendered < total ? `Turning page ${rendered} of ${total} into paper` : `Saving pages, ${Math.min(upDone, total)} of ${total}`; render(); };
-    const meta = await mod.convert(file, {
-      signal: ctl.signal,
-      onPage: async (k, blob) => {
-        pages[k] = put(blob);
-        if (ups.filter(Boolean).length - upDone > 6) await Promise.race(ups.slice(-6));   // keep uploads close behind
-      },
-      onStep: s => { total = s.total; rendered = s.done; if (s.cover) { importing.cover = URL.createObjectURL(s.cover); } tick(); },
-    });
+    const store = b.kind === 'cloud' && b.canUpload ? b : Local;
+    mod = await import('./pdfimport.js');
+    const file = await refBlob(j.fileRef);
+    const data = new Uint8Array(await file.arrayBuffer());
+    const lanes = Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+    docs = await mod.openDocs(data, lanes);
+    if (!j.plan) { j.plan = await mod.planDoc(docs[0]); j.total = j.plan.n; if (!j.kind) j.kind = j.plan.n > 160 ? 'book' : 'magazine'; await saveJob(j); }
+    const plan = j.plan; j.total = plan.n;
+    const todo = []; for (let k = 0; k < plan.n; k++) if (!j.pages[k]) todo.push(k);
+    j.done = plan.n - todo.length; updateJobCard(j);
+    let lastSave = 0;
+    const lane = async doc => {
+      while (todo.length) {
+        if (ctl.signal.aborted) throw new DOMException('cancelled', 'AbortError');
+        const k = todo.shift();
+        const r = await mod.renderOne(doc, plan, k);
+        const [pref, tref] = await Promise.all([store.putBlob(r.blob), Local.putBlob(r.thumb)]);
+        if (r.lines) await Local.put('blobs', j.id + ':L:' + k, r.lines);
+        j.pages[k] = pref; j.thumbs[k] = tref; j.done++;
+        if (k === 0) { j.cover = URL.createObjectURL(r.blob); }
+        if (performance.now() - lastSave > 1500 || k === 0) { lastSave = performance.now(); saveJob(j); }
+        updateJobCard(j);
+      }
+    };
+    await Promise.all(docs.map(lane));
     if (ctl.signal.aborted) throw new DOMException('cancelled', 'AbortError');
-    importing.msg = 'Saving pages…'; render();
-    const pageRefs = await Promise.all(pages);
-    const thumbsRef = await put(meta.thumbsBlob);
-    const regionsRef = await put(new Blob([JSON.stringify(meta.regions)], { type: 'application/json' }));
+    await saveJob(j); updateJobCard(j);
+    // bind it: contents, page numbers, thumbnails sheet, reading columns
+    const info = await mod.docInfo(docs[0], plan, j.name);
+    const lines = []; for (let k = 0; k < plan.n; k++) lines.push(await Local.get('blobs', j.id + ':L:' + k).catch(() => null) || null);
+    const regions = mod.regionsFrom(lines);
+    const thumbs = []; for (let k = 0; k < plan.n; k++) thumbs.push(j.thumbs[k] ? await refBlob(j.thumbs[k]).catch(() => null) : null);
+    const sprite = await mod.makeSprite(plan, thumbs);
+    const thumbsRef = await store.putBlob(sprite);
+    const regionsRef = await store.putBlob(new Blob([JSON.stringify(regions)], { type: 'application/json' }));
     let pdfRef = null;
-    if (store.kind === 'local' || file.size <= 31 * 1048576) { try { pdfRef = await put(new Blob([file], { type: 'application/pdf' })); } catch (e) { pdfRef = null; } }
-    if (ctl.signal.aborted) throw new DOMException('cancelled', 'AbortError');
+    if (store.kind === 'local') pdfRef = j.fileRef;                       // keep the PDF for sharp zoom
+    else if (j.size <= 31 * 1048576) { try { pdfRef = await store.putBlob(file); } catch (e) { pdfRef = null; } }
     const id = 'm' + uid();
     const rec = {
-      id, title: meta.title, issue: `${meta.n} pages · added ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
-      n: meta.n, h: meta.h, wpt: meta.wpt, blank: meta.blank, added: Date.now(),
-      pages: pageRefs,
-      thumbs: { ref: thumbsRef, cols: meta.thumbs.cols, w: meta.thumbs.w, h: meta.thumbs.h },
-      regions: regionsRef, pdf: pdfRef, map: meta.map, toc: meta.toc, labels: meta.labels,
+      id, title: info.title, issue: `${plan.n} pages · added ${new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
+      n: plan.n, h: plan.h, wpt: plan.wpt, blank: plan.blank, added: Date.now(), kind: j.kind || (plan.n > 160 ? 'book' : 'magazine'),
+      pages: j.pages.slice(0, plan.n), thumbs: { ref: thumbsRef, cols: plan.cols, w: plan.thW, h: plan.thH },
+      regions: regionsRef, pdf: pdfRef, map: info.map, toc: info.toc, labels: info.labels,
     };
     await store.saveMag(rec);
     cache.mags[id] = rec; saveCache();
-    importing = { phase: 'done', title: rec.title, sub: rec.issue, cover: importing.cover, msg: 'Opening it now…', frac: 1 };
-    render();
-    await sleep(900);
-    importing = null;
-    switchTo(id);
+    await dropJob(j, { keepPages: true, keepFile: pdfRef === j.fileRef });
+    flash(`“${rec.title}” is on your ${rec.kind === 'book' ? 'Books' : 'Magazines'} shelf.`);
+    if (!window.MAG) switchTo(id);
   } catch (e) {
-    const cancelled = e && e.name === 'AbortError';
-    const b = backend;
-    for (const r of uploaded) { try { if (r.startsWith('l:')) await Local.del('blobs', r.slice(2)); else if (b && b.dropAsset) await b.dropAsset(r); } catch (x) {} }
-    if (cancelled) { importing = null; render(); return; }
+    if (e && e.name === 'AbortError') { await dropJob(j, {}); return; }
     console.warn('import failed', e);
-    const msg = e && e.name === 'PasswordException' ? 'This PDF is password-protected.' : e && /Invalid PDF/i.test(e.message || '') ? 'This file doesn’t look like a working PDF.' : 'Something went wrong while saving it. ' + (e && e.message ? e.message : '');
-    importing = { error: true, title: importing && importing.title, msg, cover: importing && importing.cover };
-    render();
-  }
+    j.state = 'error';
+    j.error = e && e.name === 'PasswordException' ? 'This PDF is password-protected.' : e && /Invalid PDF/i.test(e.message || '') ? 'This file doesn’t look like a working PDF.' : 'Something went wrong. ' + (e && e.message ? e.message : '');
+    saveJob(j); render(); updateBadge();
+  } finally { if (docs && mod) mod.closeDocs(docs); }
+}
+async function dropJob(j, { keepPages, keepFile }) {
+  jobs = jobs.filter(x => x !== j); render(); updateBadge();
+  try { await Local.del('jobs', j.id); } catch (e) {}
+  const b = backend;
+  const drop = async r => { try { if (!r) return; if (r.startsWith('l:')) await Local.del('blobs', r.slice(2)); else if (b && b.dropAsset) await b.dropAsset(r); } catch (e) {} };
+  for (const r of j.thumbs || []) await drop(r);
+  for (let k = 0; k < (j.total || 0); k++) { try { await Local.del('blobs', j.id + ':L:' + k); } catch (e) {} }
+  if (!keepPages) for (const r of j.pages || []) await drop(r);
+  if (!keepFile) await drop(j.fileRef);
+}
+function cancelJob(id) {
+  const j = jobs.find(x => x.id === id); if (!j) return;
+  if (j.state === 'working' && j.ctl) { j.ctl.abort(); j.error = null; j.state = 'cancelling'; updateJobCard(j); }
+  else dropJob(j, {});
+}
+let flashT = 0;
+function flash(msg) {
+  let f = $('libFlash'); if (!f) { f = el('div', 'lflash'); f.id = 'libFlash'; f.setAttribute('role', 'status'); document.body.appendChild(f); }
+  f.textContent = msg; f.classList.add('show'); clearTimeout(flashT); flashT = setTimeout(() => f.classList.remove('show'), 4200);
 }
 
 // opened from Windows with "Open with" on a PDF (installed web app)
 function takeLaunchFiles() {
   if (!('launchQueue' in window)) return;
-  try { launchQueue.setConsumer(async params => { const h = params.files && params.files[0]; if (!h) return; const f = await h.getFile(); open(); startImport(f); }); } catch (e) {}
+  try { launchQueue.setConsumer(async params => { const fs = []; for (const h of params.files || []) fs.push(await h.getFile()); if (fs.length) enqueue(fs); }); } catch (e) {}
 }
 // ---------- public ----------
 window.LIB = { boot, progress, open, close, isOpen, switchTo, BUILTIN_ID, get current() { return current; } };
 backendReady.then(() => { if (isOpen()) render(); sync(); });
+setTimeout(loadJobs, 1500);   // let the reader open first, then carry on with anything still being added
 // start: pick the magazine, then run the reader on it
 boot().then(mag => {
   if (!mag) {   // nothing added yet: show the shelf

@@ -62,6 +62,12 @@ float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 w = f*f*(3.0-2.0*f);
 float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a*vnoise(p); p = p*2.03 + 1.7; a *= 0.5; } return s; }
 
 uniform vec3 uMode;    // x candlelight, y sunday-morning sun, z newsprint
+uniform float uNight;  // night reading: dim, warm paper with dark ink (never inverted)
+vec3 nightPaper(vec3 c){
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  vec3 warm = mix(vec3(l), c, 0.70) * vec3(1.0, 0.85, 0.64);   // less blue, calmer colour
+  return warm * 0.60 + vec3(0.016, 0.012, 0.008);               // paper ~ soft amber grey, ink stays near black
+}
 uniform float uTime; uniform vec3 uFlick;   // seconds; candle flicker (intensity, dx, dy)
 // Candlelight: one small warm flame above the top-left of the book, everything else falls into the dark
 vec3 candleLight(vec3 P, vec3 N){
@@ -244,6 +250,7 @@ void main(){
     vec3 ant = col * vec3(0.60, 0.53, 0.45);          // antique: the rest falls into the lamp's warm shadow, texture intact
     col = mix(col, mix(gal, ant, clamp(uAntique + uMode.x, 0.0, 1.0)), f);
   }
+  if (uNight > 0.001) col = mix(col, nightPaper(col), uNight);
   o = vec4(col, 1.0);
 }`;
 
@@ -342,6 +349,7 @@ void main(){
   c = mix(c, c * vec3(0.93, 0.90, 0.80), uMode.z);
   c = mix(c, c * candleLight(vec3(vW, 0.0), vec3(0.0, 0.0, 1.0)), uMode.x);
   c = mix(c, c * sunColor(sunLit(vW)), uMode.y);
+  if (uNight > 0.001) c = mix(c, nightPaper(c), uNight);
   o = vec4(c, 1.0);
 }`;
 // Light on the desk itself: the dark room around a candle, the window's shadows on the café table
@@ -821,6 +829,13 @@ const look = { name: 'gallery', w: { antique: 0, candle: 0, sun: 0, news: 0 } };
 try { const v = localStorage.getItem('mag.look'); if (LOOKS.includes(v)) look.name = v; } catch (e) {}
 for (const k in look.w) look.w[k] = look.name === k ? 1 : 0;
 const flick = [1, 0, 0];
+// Night reading (the simple Gallery look only): a dim warm page on a dark desk
+const night = { on: false, w: 0 };
+try { night.on = localStorage.getItem('mag.night') === '1'; } catch (e) {}
+const nightGoal = () => night.on && look.name === 'gallery' ? 1 : 0;
+night.w = nightGoal();
+function applyNightUI() { const g = nightGoal(); document.body.classList.toggle('night', !!g); const b = $('bNight'); if (b) { b.setAttribute('aria-pressed', String(night.on)); b.hidden = look.name !== 'gallery'; } }
+function setNight(on) { night.on = on; try { localStorage.setItem('mag.night', on ? '1' : '0'); } catch (e) {} applyNightUI(); dirty = true; wake(); }
 const deskCandle = $('deskCandle');
 function lookMoving() { for (const k in look.w) if (look.w[k] !== (look.name === k ? 1 : 0)) return true; return false; }
 function setLook(name) {
@@ -830,6 +845,7 @@ function setLook(name) {
   document.body.dataset.look = name;
   document.querySelectorAll('#lookMenu [data-look]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.look === name)));
   $('bLook').querySelector('span').textContent = LOOK_NAMES[name];
+  applyNightUI();
   dirty = true;
 }
 let REGIONS = {};
@@ -970,6 +986,7 @@ function setCommon(prog) {
   if (prog.u.uShadowRect) gl.uniform4f(prog.u.uShadowRect, ...SH_RECT);
   if (prog.u.uShadow) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, shA.t); gl.uniform1i(prog.u.uShadow, 2); }
   if (prog.u.uMode) gl.uniform3f(prog.u.uMode, look.w.candle, look.w.sun, look.w.news);
+  if (prog.u.uNight) gl.uniform1f(prog.u.uNight, night.w);
   if (prog.u.uTime) gl.uniform1f(prog.u.uTime, simNow / 1000);
   if (prog.u.uFlick) gl.uniform3f(prog.u.uFlick, ...flick);
   if (prog.u.uPaper) { gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, paperTex); gl.uniform1i(prog.u.uPaper, 3); }
@@ -1094,6 +1111,7 @@ function update(dt) {
     if (Math.hypot(view.panV.x, view.panV.y) < 8) view.panV = null;
   }
   // page look crossfades (the paper ages in front of you)
+  { const g = nightGoal(); if (night.w !== g) { night.w += (g - night.w) * (1 - Math.exp(-dt * 3.0)); if (Math.abs(g - night.w) < 0.002) night.w = g; } }
   for (const k in look.w) { const g = look.name === k ? 1 : 0; if (look.w[k] !== g) { look.w[k] += (g - look.w[k]) * (1 - Math.exp(-dt * 2.6)); if (Math.abs(g - look.w[k]) < 0.002) look.w[k] = g; } }
   if (look.w.candle > 0) {   // the flame breathes and gutters a little
     const t = simNow / 1000;
@@ -1123,7 +1141,7 @@ function update(dt) {
   const zk = view.tween ? 0 : 1 - Math.exp(-dt * 14);
   view.zoom += (view.zoomTarget - view.zoom) * zk; view.tx += (view.txT - view.tx) * zk; view.ty += (view.tyT - view.ty) * zk;
   if (Math.abs(view.zoom - view.zoomTarget) < 1e-4) view.zoom = view.zoomTarget;
-  return turns.length > 0 || view.offset !== ot || Math.abs(view.zoom - view.zoomTarget) > 1e-4 || Math.abs(view.tx - view.txT) > 1e-5 || Math.abs(view.ty - view.tyT) > 1e-5 || !!view.panV || !!stripAnim || !!view.tween || lookMoving() || look.w.candle > 0 || look.w.sun > 0 || Math.abs(spot.amt - spot.goalAmt) > 1e-3 || (spot.amt > 0 && Math.abs(spot.rect[0] - spot.goalRect[0]) + Math.abs(spot.rect[1] - spot.goalRect[1]) > 1e-4);
+  return turns.length > 0 || view.offset !== ot || Math.abs(view.zoom - view.zoomTarget) > 1e-4 || Math.abs(view.tx - view.txT) > 1e-5 || Math.abs(view.ty - view.tyT) > 1e-5 || !!view.panV || !!stripAnim || !!view.tween || lookMoving() || night.w !== nightGoal() || look.w.candle > 0 || look.w.sun > 0 || Math.abs(spot.amt - spot.goalAmt) > 1e-3 || (spot.amt > 0 && Math.abs(spot.rect[0] - spot.goalRect[0]) + Math.abs(spot.rect[1] - spot.goalRect[1]) > 1e-4);
 }
 function frame(now) {
   const dt = (now - last) / 1000; last = now;
@@ -1368,6 +1386,7 @@ addEventListener('keydown', e => {
   else if (k === 'f') toggleFull();
   else if (k === 'm') setLook(LOOKS[(LOOKS.indexOf(look.name) + 1) % LOOKS.length]);
   else if (k === 's') toggleSound();
+  else if (k === 'n' && look.name === 'gallery') setNight(!night.on);
 });
 
 // ---------- UI ----------
@@ -1461,6 +1480,7 @@ setLook(look.name);
 $('bRead').onclick = () => setGuided(!prefs.guided);
 $('bRead').setAttribute('aria-pressed', String(prefs.guided));
 $('bSound').onclick = toggleSound;
+if ($('bNight')) $('bNight').onclick = () => setNight(!night.on);
 function toggleFull() {
   try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); } catch (e) {}
 }

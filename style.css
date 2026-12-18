@@ -280,3 +280,29 @@ body[data-look=antique] .lcov{filter:sepia(.35) saturate(.85)}
 .lconfirm[aria-label=Rename]{justify-content:center}
 body.nomag #top,body.nomag #bottom,body.nomag #gl,body.nomag [data-lclose]{display:none!important}
 .lcard.add+.lempty{grid-column:auto/span 2;align-self:center;margin:0}
+/* night reading (Gallery): warm dark room, dim warm paper */
+body.night{--bg:#161412;--ink:#e4d9c6;--mute:#9b907f;--accent:#d8b274;--glass:rgba(34,31,27,.88);--line:rgba(228,217,198,.12);--hover:rgba(228,217,198,.07);color-scheme:dark}
+#desk{transition:background .8s ease}
+body.night #desk{background:radial-gradient(ellipse at 50% 45%,#221f1b 0%,#161412 60%,#0f0e0c 100%)}
+body.night .panel{background:rgba(28,25,22,.97)}
+body.night .overlay{background:rgba(20,18,16,.97)}
+body.night .strip i,body.night .art i,body.night .sp i,body.night .lcov{filter:brightness(.72) sepia(.25)}
+body.night kbd{background:#2a2622;border-color:rgba(228,217,198,.2)}
+body.night .lnow{color:#161412}
+body.night .bar{box-shadow:0 6px 24px rgba(0,0,0,.4)}
+#bNight[aria-pressed=true]{opacity:1;color:var(--accent)}
+#bNight[aria-pressed=true] svg{fill:currentColor}
+/* shelves, queue, books */
+.lkinds button{font-weight:600}
+.libbtn.adding span{font-variant-numeric:tabular-nums}
+.libbtn.adding svg{animation:libpulse 1.6s ease-in-out infinite}
+@keyframes libpulse{50%{opacity:.35}}
+.lflash{position:fixed;z-index:30;left:50%;bottom:110px;transform:translate(-50%,10px);padding:9px 16px;border-radius:12px;background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 8px 28px rgba(0,0,0,.14);font-size:13.5px;color:var(--ink);opacity:0;pointer-events:none;transition:opacity .3s,transform .3s}
+.lflash.show{opacity:1;transform:translate(-50%,0)}
+.limp .lrow .lbtn{margin-top:4px}
+.lcard.book .lcov{border-radius:2px 5px 5px 2px}
+.lcard.book .lcov::before{width:12px;background:linear-gradient(90deg,rgba(0,0,0,.30),rgba(255,255,255,.18) 35%,rgba(0,0,0,.10) 60%,rgba(0,0,0,0))}
+.lcard.book .lcov::after{content:"";position:absolute;top:3px;bottom:3px;right:-4px;width:4px;border-radius:0 2px 2px 0;background:repeating-linear-gradient(90deg,#f4f1ea 0 1px,#d9d5cc 1px 2px);box-shadow:1px 1px 2px rgba(0,0,0,.15)}
+@media (max-width:760px){.lkinds{order:3}}
+.lcard.busy .ladd{background-size:cover;background-position:center;background-repeat:no-repeat}
+body.night .prog{background:rgba(228,217,198,.16)}

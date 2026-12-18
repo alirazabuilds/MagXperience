@@ -44,7 +44,7 @@ export async function renderVPage(page, half, height) {
   const cx = c.getContext('2d', { alpha: false });
   cx.fillStyle = '#fff'; cx.fillRect(0, 0, W, H);
   const vp = page.getViewport({ scale, offsetX: half === 1 ? -W : 0 });
-  await page.render({ canvasContext: cx, canvas: c, viewport: vp, background: '#fff' }).promise;
+  await page.render({ canvasContext: cx, canvas: c, viewport: vp, background: '#fff', intent: 'print' }).promise;   // 'print' paints without requestAnimationFrame, so it keeps going in a background tab
   return c;
 }
 
@@ -58,57 +58,78 @@ export function titleFromName(name) {
   return String(name || 'Magazine').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Magazine';
 }
 
-// Main entry. onStep({phase, done, total, cover}) reports progress; onPage(i, blob) gets each page image
-// as soon as it exists (so uploads can run while rendering continues). signal aborts.
-export async function convert(file, { onStep, onPage, onThumbs, signal } = {}) {
-  const data = new Uint8Array(await file.arrayBuffer());
-  const pdf = await openPdf(data.slice());
-  const N = pdf.numPages;
-  // Plan reader pages: landscape pages are two-page spreads and become two pages.
-  const vpages = [];
-  let aspect = 0;
-  for (let i = 1; i <= N; i++) {
-    const pg = await pdf.getPage(i); const v = pg.getViewport({ scale: 1 });
-    if (v.width > v.height * 1.15) { vpages.push([i, 0], [i, 1]); if (!aspect) aspect = v.height / (v.width / 2); }
-    else { vpages.push([i, null]); if (!aspect) aspect = v.height / v.width; }
-    if (i === 1) var wpt = v.width > v.height * 1.15 ? v.width / 2 : v.width;
+// ---- Converting a PDF, one page at a time, so a big book can run in the background and resume ----
+// Several copies of the document, each with its own engine worker, render pages side by side.
+export async function openDocs(data, count) {
+  const docs = [];
+  const n = workerOk && !/[?&]pdfmain\b/.test(location.search) ? Math.max(1, count) : 1;
+  for (let i = 0; i < n; i++) {
+    const opts = { ...DOC_OPTS, data: i === n - 1 ? data : data.slice() };
+    let w = null;
+    if (n > 1) { w = new pdfjs.PDFWorker({ port: moduleWorker(`import ${JSON.stringify(WORKER_URL)};`) }); opts.worker = w; }
+    const task = pdfjs.getDocument(opts); const doc = await task.promise; doc.__task = task; doc.__worker = w; docs.push(doc);
   }
-  let n = vpages.length, blank = false;
-  if (n % 2) { vpages.push(null); n++; blank = true; }   // a blank inside back cover keeps spreads even
-  const thH = Math.round(TH_W * aspect), rows = Math.ceil(n / TH_COLS);
-  const sheet = document.createElement('canvas'); sheet.width = TH_COLS * TH_W; sheet.height = rows * thH;
+  return docs;
+}
+export async function closeDocs(docs) {
+  for (const d of docs) { try { await closePdf(d); } catch (e) {} try { if (d.__worker) { const p = d.__worker.port; d.__worker.destroy(); p && p.terminate && p.terminate(); } } catch (e) {} }
+}
+// Reader pages: landscape PDF pages are two-page spreads and become two pages; an odd count gets a blank page.
+export async function planDoc(pdf) {
+  const vpages = []; let aspect = 0, wpt = 0;
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const v = (await pdf.getPage(i)).getViewport({ scale: 1 });
+    const wide = v.width > v.height * 1.15;
+    if (wide) vpages.push([i, 0], [i, 1]); else vpages.push([i, null]);
+    if (!aspect) { aspect = wide ? v.height / (v.width / 2) : v.height / v.width; wpt = wide ? v.width / 2 : v.width; }
+  }
+  let blank = false;
+  if (vpages.length % 2) { vpages.push(null); blank = true; }
+  return { vpages, n: vpages.length, h: aspect, wpt: wpt || 585, blank, thW: TH_W, thH: Math.round(TH_W * aspect), cols: TH_COLS };
+}
+const r1 = v => Math.round(v * 10) / 10;
+export async function renderOne(pdf, plan, k) {
+  const vpg = plan.vpages[k];
+  const flipW = Math.round(FLIP_H / plan.h);
+  let c, lines = null;
+  if (!vpg) { c = document.createElement('canvas'); c.width = flipW; c.height = FLIP_H; const x = c.getContext('2d'); x.fillStyle = '#f6f4ef'; x.fillRect(0, 0, flipW, FLIP_H); }
+  else {
+    const [pi, half] = vpg; const pg = await pdf.getPage(pi);
+    c = await renderVPage(pg, half, FLIP_H);
+    try {
+      const v = pg.getViewport({ scale: 1 }); const tc = await pg.getTextContent();
+      let L = textLines(tc.items, v.transform), W = v.width;
+      if (half != null) { W = v.width / 2; L = L.filter(l => half ? l.x0 >= W - 2 : l.x1 <= W + 2).map(l => half ? { ...l, x0: l.x0 - W, x1: l.x1 - W } : l); }
+      lines = [r1(W), r1(v.height), L.map(l => [r1(l.x0), r1(l.x1), r1(l.base), r1(l.size), l.words, l.chars, r1(l.y0), r1(l.y1)])];
+    } catch (e) { lines = null; }
+    pg.cleanup();
+  }
+  const t = document.createElement('canvas'); t.width = plan.thW; t.height = plan.thH;
+  const tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high'; tx.drawImage(c, 0, 0, plan.thW, plan.thH);
+  const [blob, thumb] = await Promise.all([canvasBlob(c), canvasBlob(t, 0.8)]);
+  c.width = c.height = 0;
+  return { blob, thumb, lines };
+}
+export async function makeSprite(plan, thumbs) {
+  const rows = Math.ceil(plan.n / plan.cols);
+  const sheet = document.createElement('canvas'); sheet.width = plan.cols * plan.thW; sheet.height = rows * plan.thH;
   const sx = sheet.getContext('2d'); sx.fillStyle = '#f3f1ec'; sx.fillRect(0, 0, sheet.width, sheet.height);
-  const lines = [];   // per reader page: text lines + page size in points
-  const flipW = Math.round(FLIP_H / aspect);
-  for (let k = 0; k < n; k++) {
-    if (signal && signal.aborted) throw new DOMException('Import cancelled', 'AbortError');
-    const vpg = vpages[k];
-    let c;
-    if (!vpg) { c = document.createElement('canvas'); c.width = flipW; c.height = FLIP_H; const x = c.getContext('2d'); x.fillStyle = '#f6f4ef'; x.fillRect(0, 0, flipW, FLIP_H); lines.push(null); }
-    else {
-      const [pi, half] = vpg; const pg = await pdf.getPage(pi);
-      c = await renderVPage(pg, half, FLIP_H);
-      try {
-        const v = pg.getViewport({ scale: 1 }); const tc = await pg.getTextContent();
-        let L = textLines(tc.items, v.transform), W = v.width;
-        if (half != null) { W = v.width / 2; L = L.filter(l => half ? l.x0 >= W - 2 : l.x1 <= W + 2).map(l => half ? { ...l, x0: l.x0 - W, x1: l.x1 - W } : l); }
-        lines.push([L, W, v.height]);
-      } catch (e) { lines.push(null); }
-      pg.cleanup();
-    }
-    sx.drawImage(c, (k % TH_COLS) * TH_W, Math.floor(k / TH_COLS) * thH, TH_W, thH);
-    const blob = await canvasBlob(c);
-    c.width = c.height = 0;
-    if (onPage) await onPage(k, blob);
-    if (onStep) onStep({ phase: 'render', done: k + 1, total: n, cover: k === 0 ? blob : null });
+  for (let k = 0; k < plan.n; k++) {
+    const b = thumbs[k]; if (!b) continue;
+    try { const bm = await createImageBitmap(b); sx.drawImage(bm, (k % plan.cols) * plan.thW, Math.floor(k / plan.cols) * plan.thH, plan.thW, plan.thH); bm.close && bm.close(); } catch (e) {}
   }
-  const thumbs = await canvasBlob(sheet, 0.82);
-  if (onThumbs) await onThumbs(thumbs);
-  // Guided-reading columns
-  const all = []; for (const x of lines) if (x) all.push(...x[0]);
+  return canvasBlob(sheet, 0.82);
+}
+export function regionsFrom(linesArr) {
+  const per = linesArr.map(x => x ? [x[2].map(a => ({ x0: a[0], x1: a[1], base: a[2], size: a[3], words: a[4], chars: a[5], y0: a[6], y1: a[7] })), x[0], x[1]] : null);
+  const all = []; for (const x of per) if (x) all.push(...x[0]);
   const body = bodySize(all), regions = {};
-  lines.forEach((x, k) => { if (!x) return; const c = columns(textBlocks(x[0]), x[1], x[2], body); if (c.length) regions[k + 1] = c; });
-  // Page numbers as printed, and the contents list from the PDF's bookmarks
+  per.forEach((x, k) => { if (!x) return; const c = columns(textBlocks(x[0]), x[1], x[2], body); if (c.length) regions[k + 1] = c; });
+  return regions;
+}
+// Title, contents (from the PDF's bookmarks) and printed page numbers.
+export async function docInfo(pdf, plan, fileName) {
+  const vpages = plan.vpages;
   let labels = null;
   try { const pl = await pdf.getPageLabels(); if (pl && vpages.every(v => !v || v[1] == null)) labels = vpages.map(v => v ? (pl[v[0] - 1] || '') : ''); } catch (e) {}
   const firstVPage = new Map(); vpages.forEach((v, k) => { if (v && !firstVPage.has(v[0])) firstVPage.set(v[0], k + 1); });
@@ -121,9 +142,9 @@ export async function convert(file, { onStep, onPage, onThumbs, signal } = {}) {
     };
     if (outline && outline.length) {
       let loose = [];
-      for (const it of outline.slice(0, 200)) {
+      for (const it of outline.slice(0, 300)) {
         const p = await pageOf(it), kids = [];
-        for (const ch of (it.items || []).slice(0, 100)) { const q = await pageOf(ch); if (q) kids.push([q, cleanTitle(ch.title) || 'Untitled', '']); }
+        for (const ch of (it.items || []).slice(0, 150)) { const q = await pageOf(ch); if (q) kids.push([q, cleanTitle(ch.title) || 'Untitled', '']); }
         if (kids.length) { if (loose.length) { toc.push(['', loose]); loose = []; } toc.push([cleanTitle(it.title) || '', p && !kids.some(k => k[0] === p) ? [[p, cleanTitle(it.title) || 'Start', ''], ...kids] : kids]); }
         else if (p) loose.push([p, cleanTitle(it.title) || 'Untitled', '']);
       }
@@ -132,9 +153,7 @@ export async function convert(file, { onStep, onPage, onThumbs, signal } = {}) {
   } catch (e) {}
   let title = '';
   try { const md = await pdf.getMetadata(); title = cleanTitle(md.metadata && md.metadata.get && md.metadata.get('dc:title')) || cleanTitle(md.info && md.info.Title); } catch (e) {}
-  const map = vpages.map(v => v ? [v[0], v[1]] : null);
-  await closePdf(pdf);
-  return { n, h: aspect, wpt: wpt || 585, blank, title: title || titleFromName(file.name), thumbs: { cols: TH_COLS, w: TH_W, h: thH }, thumbsBlob: thumbs, regions, labels, toc, map };
+  return { title: title || titleFromName(fileName), toc, labels, map: vpages.map(v => v ? [v[0], v[1]] : null) };
 }
 
 // Sharp pages for zoom, straight from the stored PDF.
