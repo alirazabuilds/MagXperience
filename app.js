@@ -1526,12 +1526,17 @@ function jumpTo(p, v, opts = {}) {
   if (guide.on) guideStop();
   if (n) goTo(k);
   later(() => {
-    if (v != null && zoomed) {
-      const off = k === 0 ? -0.5 : k === LAST ? 0.5 : 0, cx = off + (p % 2 ? 0.5 : -0.5);
+    if (zoomed) {
+      // no vertical spot (a link to a whole page): show the top of that page
+      const vv = v == null ? 0.02 : v;
       setZoom(Math.max(view.zoomTarget, viewZoom()));
+      // centre the page when it fits across the screen; otherwise aim at the spot's column
+      const off = k === 0 ? -0.5 : k === LAST ? 0.5 : 0, left = off + (p % 2 ? 0 : -1);
+      const fits = view.s * view.zoomTarget <= view.vw - 40;
+      const cx = left + (fits || opts.u == null ? 0.5 : Math.max(0, Math.min(1, opts.u + 0.18)));
       // a figure's caption sits under the figure: land so the picture above it shows too
       const sy = opts.anchor === 'caption' ? view.vh * 0.62 : Math.max(64, view.vh * 0.16);
-      focusWorld(cx, H2 - Math.max(0, v - 0.02) * PAGE_H, view.vw / 2, sy);
+      focusWorld(cx, H2 - Math.max(0, vv - 0.02) * PAGE_H, view.vw / 2, sy);
     }
     if (opts.mark) markBox(p, opts.mark);
   }, n === 0 ? 0 : n <= 2 ? n * 110 + 480 : 6 * 85 + 650);

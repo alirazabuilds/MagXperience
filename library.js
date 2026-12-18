@@ -453,11 +453,12 @@ function pdfUrl(u) {
   return m ? { url: 'https://arxiv.org/pdf/' + m[1], name: 'arXiv ' + m[1].replace(/\//g, '_') + '.pdf', src: 'arxiv:' + m[1].replace(/v\d+$/, '') } : { url: u, name: decodeURIComponent((u.split(/[?#]/)[0].split('/').pop() || 'document')).replace(/\.pdf$/i, '') + '.pdf', src: u };
 }
 async function addFromUrls(urls, kind) {
-  const have = new Set(Object.values(cache.mags).map(m => m.src).filter(Boolean).concat(jobs.map(j => j.src).filter(Boolean)));
-  const files = [];
+  const files = [], mine = [];
   for (const raw of urls) {
     let t; try { t = pdfUrl(raw); new URL(t.url); } catch (e) { flash('That doesn’t look like a web address.'); continue; }
-    if (have.has(t.src)) { flash('That one is already in your library.'); continue; }
+    const have = Object.values(cache.mags).some(m => m.src === t.src) || jobs.some(j => j.src === t.src);
+    if (have || fetching.has(t.src)) { flash(have ? 'That one is already in your library.' : 'That one is already downloading.'); continue; }
+    fetching.add(t.src); mine.push(t.src);   // held from before the download until it is queued (or fails)
     flash(`Downloading ${t.name.replace(/\.pdf$/, '')}…`);
     try {
       const r = await fetch(t.url, { mode: 'cors', credentials: 'omit' });
@@ -468,10 +469,13 @@ async function addFromUrls(urls, kind) {
       const f = new File([b], t.name, { type: 'application/pdf' }); f.src = t.src; files.push(f);
     } catch (e) { flash('That site doesn’t let other pages download its PDFs. Save the PDF and drop it here instead.'); }
   }
-  if (!files.length) return;
-  if (kind) { shelf = kind; ls.set('mag.shelf', kind); }
-  await enqueue(files);
+  try {
+    if (!files.length) return;
+    if (kind) { shelf = kind; ls.set('mag.shelf', kind); }
+    await enqueue(files);
+  } finally { for (const s of mine) fetching.delete(s); }
 }
+const fetching = new Set();
 function jobText(j) {
   if (j.error) return j.error;
   if (j.state === 'queued' || !j.total) return j.state === 'queued' ? 'Waiting its turn' : 'Opening the PDF…';
