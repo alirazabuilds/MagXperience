@@ -45,10 +45,7 @@ function spawn(first) {
     }
     else if (m.type === 'error') {
       if (!first) { w.terminate(); pool.splice(pool.indexOf(slot), 1); return; }
-      engine = 'error'; for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0;
-      for (const r of waiting.values()) r(null); waiting.clear();
-      S.playing = false; setPlayIcon(false);
-      status('The voice could not load. Check the connection, then press play to try again.');
+      engineFailed('The voice could not load. Check the connection, then press play to try again.');
     }
     else if (m.type === 'audio' || m.type === 'fail') {
       slot.busy = null;
@@ -56,10 +53,18 @@ function spawn(first) {
       dispatch();
     }
   };
-  w.onerror = () => { if (first) { engine = 'error'; status('The voice could not start in this browser.'); } };
+  w.onerror = () => { if (first) engineFailed('The voice could not start in this browser.'); };
   w.postMessage({ type: 'load', device: first ? WANT_DEVICE : 'wasm' });
   pool.push(slot);
   return slot;
+}
+// The first worker failed: stop everything, and forget every queued sentence so a retry voices them again.
+function engineFailed(msg) {
+  engine = 'error'; for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0;
+  for (const it of S.list) if (!it.res) it.job = null;
+  for (const r of waiting.values()) r(null); waiting.clear();
+  S.playing = false; setPlayIcon(false);
+  status(msg);
 }
 function startEngine() {
   if (pool.length) return;
