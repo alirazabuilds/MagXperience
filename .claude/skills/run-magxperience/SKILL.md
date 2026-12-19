@@ -95,7 +95,7 @@ If you rename these in the app, update `journeys.cjs`:
 `window.__ready`, `window.__read` (`targetSpread`, `turns`, `guide`, `view`,
 `pageRectWorld`, `worldToScreen`), `window.READ.state()` (`on`, `playing`, `idx`, `word`,
 `voice`, `device`), localStorage `mag.lib.v1` (library cache), element ids `#libFile`,
-`#lib [data-k]`, `#lib [data-f]`, `#tocList`, `#grid`, `#bNext`, `#listenBar`,
+`#lib [data-k]`, `#lib [data-f]`, `#tocList`, `#grid`, `#bNext`, `#bToc`, `#listenBar` (the player group inside the toolbar; `body.listening` while on),
 `#laVoiceBtn`, `#laVoices`, `#laVoiceList [data-v]`, `#bottom .bar`.
 
 ## Gotchas
