@@ -238,7 +238,7 @@ function watchConsole(page, tag) {
         await sleep(2500); await shot(page, 'listen-highlight');
         const a = await page.evaluate(() => window.READ.state());
         check('Listen: words advance while it plays', a.idx > playing.idx || a.word !== playing.word, `sentence ${playing.idx} word ${playing.word} → sentence ${a.idx} word ${a.word}`);
-        check('Listen: player sits in the bottom toolbar', await page.$eval('#listenBar', e => !e.hidden && e.getBoundingClientRect().bottom <= innerHeight + 1));
+        check('Listen: player sits in the bottom toolbar', await page.$eval('#listenBar', e => !e.hidden && e.closest('#bottom') && e.getBoundingClientRect().width > 40 && e.getBoundingClientRect().bottom <= innerHeight + 1));
         // switch voice
         await page.click('#laVoiceBtn'); await sleep(300); await shot(page, 'listen-voice-menu');
         const from = await page.evaluate(() => window.READ.state());
@@ -260,7 +260,7 @@ function watchConsole(page, tag) {
         await page.keyboard.press('Escape'); await sleep(300);   // first Esc closes the voice menu (it stays open on purpose so voices can be tried in a row)
         check('Listen: Esc closes the voice menu first', await page.$eval('#laVoices', e => e.hidden));
         await page.keyboard.press('Escape'); await sleep(800);
-        check('Listen: Esc stops and the normal toolbar comes back', await page.evaluate(() => !window.READ.state().on && document.getElementById('listenBar').hidden));
+        check('Listen: Esc stops and the normal toolbar comes back', await page.evaluate(() => !window.READ.state().on && !document.body.classList.contains('listening') && (() => { const b = document.getElementById('bToc'); return b && b.getBoundingClientRect().width > 20; })()));
       }
     }
 
@@ -305,8 +305,12 @@ function watchConsole(page, tag) {
       await shot(p, 'iphone-library');
       check('iPhone: magazine opens', id && await openMag(p, id)); await sleep(1200);
       await notBlank(p, 'iphone-cover', 'iPhone cover');
-      const fits = await p.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, w: innerWidth, bar: document.querySelector('#bottom .bar').getBoundingClientRect().right }));
-      check('iPhone: nothing spills off the side of the screen', fits.sw <= fits.w + 1 && fits.bar <= fits.w + 1, JSON.stringify(fits));
+      // the page must not scroll sideways, the toolbar must sit inside the screen, and nothing may be
+      // hidden inside the toolbar itself (a toolbar that scrolls sideways still hides buttons)
+      const fits = await p.evaluate(() => { const b = document.querySelector('#bottom .bar'), r = b.getBoundingClientRect();
+        const off = [...b.querySelectorAll('button, .folio')].filter(e => e.offsetParent && !e.hidden).filter(e => { const q = e.getBoundingClientRect(); return q.width && (q.left < r.left - 1 || q.right > r.right + 1); }).map(e => e.id || e.className);
+        return { page: document.scrollingElement.scrollWidth, screen: innerWidth, barLeft: Math.round(r.left), barRight: Math.round(r.right), barOverflow: b.scrollWidth - b.clientWidth, clipped: off }; });
+      check('iPhone: nothing spills off the side of the screen', fits.page <= fits.screen + 1 && fits.barLeft >= 0 && fits.barRight <= fits.screen + 1 && fits.barOverflow <= 1 && !fits.clipped.length, JSON.stringify(fits));
       const s0 = await spread(p);
       const cdp = await pctx.newCDPSession(p);
       const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
