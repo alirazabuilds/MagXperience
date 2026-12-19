@@ -23,12 +23,20 @@ So every change is checked by **walking the app the way a reader would** and kee
   the gitignored `pdfjs/` and `vendor/`. On `localhost` the app loads these instead of
   `cdn.jsdelivr.net`, which sandboxed containers usually can't reach. If you bump a version
   in `pdfimport.js` or `tts-worker.js`, bump it in `setup.sh` too.
-- Writes `test-pdfs/test-magazine.pdf` (24 pp, 3 columns, photo across the 2–3 gutter,
-  bookmarks) and `test-pdfs/test-book.pdf` (174 pp, so it lands on the Books shelf), both
-  generated with original text, and downloads arXiv 1706.03762 and 1512.03385 as papers.
-- **Never put the real Scientific American magazine (or any copyrighted PDF) in the repo
-  or in `test-pdfs/` on a shared machine.** The repo is public. `test-pdfs/` and
-  `test-output/` are gitignored.
+- **Verify with the owner's real documents** (project rule, 2026-12-19: made-up PDFs missed bugs that real
+  ones showed). Setup copies them from the Claude project's shared folder `/mnt/project-files/verify-docs/`
+  (or `$MAGX_DOCS`) into the gitignored `test-pdfs/real/`:
+  - `magazine-scientific-american-fw2026.pdf`: Scientific American Special Edition, 128 pp, print
+    spreads, photos across the gutter, no bookmarks, JPEG2000 images
+  - `book-how-to-think-clearly.pdf`: Tom Chatfield, *How to Think Clearly*, 211 pp, 19 bookmarks
+  - `paper-attention-is-all-you-need.pdf`: arXiv 1706.03762 (downloaded if missing)
+
+  The magazine and book are copyrighted. **Never commit them, upload them anywhere, or copy them
+  into the repo.** If they are missing, ask the repo owner for them. `journeys.cjs` fails on a missing real
+  document unless you pass `--synthetic`.
+- Also writes synthetic PDFs (`test-magazine.pdf` 24 pp, `test-book.pdf` 174 pp, original text)
+  and a second arXiv paper. Use them with `--synthetic` for quick checks or where the real files
+  can't be had. They are not enough to verify a PR.
 - The voice model (~90 MB) downloads from huggingface.co on the first Listen run, then
   comes from the browser cache in `test-output/.profile`.
 
@@ -44,17 +52,17 @@ It must be `localhost` (not 0.0.0.0 or an IP) so the local pdf.js / voice copies
 ## 3. Walk the journeys
 
 ```bash
-node .claude/skills/run-magxperience/scripts/journeys.cjs                 # everything, fresh library (~3 min)
+node .claude/skills/run-magxperience/scripts/journeys.cjs                 # everything with the real documents, fresh library (~7 min)
 node .claude/skills/run-magxperience/scripts/journeys.cjs --keep-library --only listen,phone
 ```
 
 Journeys (`--only` takes a comma list): `import`, `turns`, `guided`, `contents`, `listen`,
-`shelves`, `phone`. `import` wipes the test browser profile and re-imports the four PDFs;
+`shelves`, `phone`. `import` wipes the test browser profile and re-imports the three real documents (or the synthetic ones with `--synthetic`);
 later runs can reuse it with `--keep-library`.
 
 | Journey | What a reader does | What is checked |
 |---|---|---|
-| import | Adds magazine, book and 2 papers in one go via the shelf's file picker | All convert; each lands on the right shelf |
+| import | Adds the magazine, book and paper in one go via the shelf's file picker | All convert; each lands on the right shelf |
 | turns | → key, toolbar ›, drags the bottom-right corner, ← | Spread changes each time; not a black canvas; mid-curl screenshot |
 | guided | Space, Space, Esc on a text spread | Zooms into column 1, moves to column 2, back to the spread |
 | contents | C, picks an entry; G | Bookmarks show as contents; jump works; page grid opens |

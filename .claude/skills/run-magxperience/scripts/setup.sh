@@ -43,7 +43,23 @@ else
   (cd .tools && npx --yes playwright install --with-deps chromium) || (cd .tools && npx --yes playwright install chromium)
 fi
 
-echo "== test PDFs"
+echo "== real test documents (project rule: verify with real PDFs, not only made-up ones)"
+# The magazine and book are copyrighted: they live outside the repo, in the project's shared folder
+# (or wherever MAGX_DOCS points), and are copied into the gitignored test-pdfs/real/.
+DOCS="${MAGX_DOCS:-/mnt/project-files/verify-docs}"
+mkdir -p test-pdfs/real
+if ls "$DOCS"/magazine-*.pdf "$DOCS"/book-*.pdf >/dev/null 2>&1; then
+  for f in "$DOCS"/magazine-*.pdf "$DOCS"/book-*.pdf "$DOCS"/paper-*.pdf; do
+    [ -f "$f" ] && { [ -s "test-pdfs/real/$(basename "$f")" ] || cp "$f" test-pdfs/real/; }
+  done
+else
+  echo "  !! No real documents in $DOCS. Put magazine-*.pdf and book-*.pdf there (or set MAGX_DOCS)."
+  echo "     Ask the repo owner for them if they are missing. journeys.cjs fails without them unless run with --synthetic."
+fi
+[ -s test-pdfs/real/paper-attention-is-all-you-need.pdf ] || curl -sfL -A "magxperience-tests" -o test-pdfs/real/paper-attention-is-all-you-need.pdf "https://arxiv.org/pdf/1706.03762" || true
+ls -la test-pdfs/real
+
+echo "== synthetic test PDFs (fallback, and for quick checks with --synthetic)"
 mkdir -p test-pdfs
 python3 -c "import reportlab, pypdf" 2>/dev/null || pip install -q reportlab pypdf
 [ -f test-pdfs/test-magazine.pdf ] && [ -f test-pdfs/test-book.pdf ] || python3 -I "$HERE/make_test_pdfs.py" test-pdfs

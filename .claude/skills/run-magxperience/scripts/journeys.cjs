@@ -129,7 +129,17 @@ function watchConsole(page, tag) {
       log('— import: magazine, book and papers through the shelf’s file picker');
       await waitFor(page, () => !!document.getElementById('libFile'), null, 20000);
       await page.click('#lib [data-k="magazine"]').catch(() => {});
-      const files = ['test-magazine.pdf', 'test-book.pdf', 'arxiv-1706.03762.pdf', 'arxiv-1512.03385.pdf'].map(f => path.join(PDFS, f)).filter(f => fs.existsSync(f));
+      // the real documents (the owner's magazine and book, and Attention Is All You Need) unless --synthetic
+      const REAL = path.join(PDFS, 'real');
+      const pick = pre => (fs.existsSync(REAL) ? fs.readdirSync(REAL) : []).filter(f => f.startsWith(pre) && f.endsWith('.pdf')).map(f => path.join(REAL, f))[0];
+      const real = [pick('magazine-'), pick('book-'), pick('paper-')];
+      let files;
+      if (!arg('synthetic') && real.every(Boolean)) files = real;
+      else {
+        if (!arg('synthetic')) check('Import: the real magazine, book and paper are in test-pdfs/real/', false, `missing: ${['magazine', 'book', 'paper'].filter((_, i) => !real[i]).join(', ')} — run setup.sh; ask the repo owner for the PDFs if they are not in the project folder`);
+        files = ['test-magazine.pdf', 'test-book.pdf', 'arxiv-1706.03762.pdf', 'arxiv-1512.03385.pdf'].map(f => path.join(PDFS, f)).filter(f => fs.existsSync(f));
+      }
+      log('  importing', files.map(f => path.basename(f)).join(', '));
       const before = new Set(Object.keys((await lib(page)).mags || {}));   // with --keep-library, judge only what this run adds
       await page.setInputFiles('#libFile', files);
       await sleep(1500); await shot(page, 'import-queued');
@@ -139,14 +149,15 @@ function watchConsole(page, tag) {
       check('Import: every PDF converts and lands in the library', done, `${files.length} files in ${Math.round((Date.now() - t0) / 1000)} s`);
       const all = await idsByKind(page), k = {};
       for (const kind in all) k[kind] = all[kind].filter(m => !before.has(m.id));
-      check('Import: magazine goes on the Magazines shelf', k.magazine.some(m => /magazine|paperworks/i.test(m.title || '')), JSON.stringify(k.magazine.map(m => m.title)));
+      check('Import: magazine goes on the Magazines shelf', k.magazine.length >= 1, JSON.stringify(k.magazine.map(m => `${m.title} (${m.n} p)`)));
       check('Import: long PDF goes on the Books shelf', k.book.length >= 1, JSON.stringify(k.book.map(m => `${m.title} (${m.n} p)`)));
-      if (files.length > 2) check('Import: arXiv papers go on the Papers shelf', k.paper.length >= files.length - 2, JSON.stringify(k.paper.map(m => m.title)));
+      check('Import: paper goes on the Papers shelf', k.paper.length >= files.length - 2, JSON.stringify(k.paper.map(m => m.title)));
       await shot(page, 'import-done');
     }
 
     const kinds = await idsByKind(page);
-    const magId = (kinds.magazine.find(m => /magazine|paperworks/i.test(m.title || '')) || kinds.magazine[0] || {}).id;
+    const MAGRE = arg('synthetic') ? /paperworks|test-magazine/i : /scientific|american|magazine-/i;
+    const magId = (kinds.magazine.find(m => MAGRE.test(m.title || '')) || kinds.magazine[0] || {}).id;
     if (!magId) throw new Error('No test magazine in the library. Run with the import journey first (drop --keep-library).');
 
     if (ONLY.some(j => ['turns', 'guided', 'contents', 'listen'].includes(j))) {
@@ -289,7 +300,7 @@ function watchConsole(page, tag) {
     const errPhone = watchConsole(p, 'iphone');
     try {
       const k = await (async () => { await p.goto(URL0, { waitUntil: 'domcontentloaded' }); await sleep(1500); return idsByKind(p); })();
-      const id = (k.magazine.find(m => /magazine|paperworks/i.test(m.title || '')) || k.magazine[0] || {}).id;
+      const id = (k.magazine.find(m => (arg('synthetic') ? /paperworks|test-magazine/i : /scientific|american|magazine-/i).test(m.title || '')) || k.magazine[0] || {}).id;
       check('iPhone: library loads with the magazine', !!id);
       await shot(p, 'iphone-library');
       check('iPhone: magazine opens', id && await openMag(p, id)); await sleep(1200);
