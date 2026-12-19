@@ -102,7 +102,7 @@ function dispatch() {
     slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE });
   }
 }
-function synth(text, now) {          // now: the sentence the listener is waiting for goes to the front
+function synth(text, now, spec) {    // now: the sentence the listener is waiting for goes to the front; spec: made ahead on a guess
   startEngine();
   const id = ++jobSeq, voice = opts.voice, speed = opts.speed, key = voice + '|' + speed + '|' + text;
   const p = new Promise(res => waiting.set(id, res));
@@ -120,7 +120,7 @@ function synth(text, now) {          // now: the sentence the listener is waitin
   queue();
   return o;
   function queue() {
-    const job = { id, text, voice, speed, key };
+    const job = { id, text, voice, speed, key, spec: !!spec };
     if (!inflight.has(key)) { let done; const ip = new Promise(r => { done = r; }); inflight.set(key, { p: ip, done }); }
     // said before (here or in an earlier visit)? then it plays at once, even before the voice has loaded
     sayCache.get(key).then(r => {
@@ -175,6 +175,14 @@ function freeStale() {
     const left = slot.busyLen * (pace.mpc || 60) - (performance.now() - slot.busyAt);
     if (left < pace.start * 1.2) continue;          // nearly done: quicker to let it finish
     settle(slot.key, null); slot.w.terminate(); pool.splice(pool.indexOf(slot), 1); spawn(false);
+  }
+}
+// guesses made for a spread you have since left: out of the queue, so they never hold up what you asked for
+function dropWarm() {
+  for (let q = jobs.length - 1; q >= 0; q--) {
+    if (!jobs[q].spec) continue;
+    const j = jobs.splice(q, 1)[0]; settle(j.key, null);
+    const f = waiting.get(j.id); waiting.delete(j.id); if (f) f(null);
   }
 }
 function cancelAll() {
@@ -457,7 +465,7 @@ async function ensureAhead() {
   for (let i = S.idx; i < Math.min(S.list.length, S.idx + n); i++) {
     fitToSpeed(i);
     const it = S.list[i]; if (it.art || it.job) continue;
-    it.job = synth(it.text);
+    it.job = synth(it.text, i === S.idx);     // the sentence about to play goes ahead of anything made on a guess
   }
 }
 // the unfinished sentence at the end of spread k-1, cut where it begins (as buildFrom keeps it)
@@ -727,7 +735,7 @@ function prewarm(now) {
   if (S.on || engine !== 'ready' || !MAG.text || R.busy()) return;
   const k = R.settledSpread(), st = guide.on && guide.spread === k ? guide.stops[guide.idx] : null;
   const key = k + ':' + (st ? guide.idx : '');
-  if (key !== warmK) { warmK = key; warmSince = now; return; }
+  if (key !== warmK) { warmK = key; warmSince = now; dropWarm(); return; }
   if (now - warmSince < 1500 || warmDone === key) return;
   warmDone = key;
   (async () => {
@@ -741,9 +749,10 @@ function prewarm(now) {
     if (st && st.kind === 'col') want.push(starts.find(ws => ws[0].line.side === st.side && ws[0].line.ri === st.ri));
     // the first words of each place, then the rest of the first place's opening sentences, so the voice has a lead
     const ok = want.filter(Boolean), first = ok[0], fi = r.sentences.indexOf(first);
-    for (const ws of new Set(ok)) synth(sentenceOf(splitStart(ws)[0]).text);
-    if (first) { const sp = splitStart(first); if (sp[1]) synth(sentenceOf(Object.assign(sp[1], { cont: true })).text); }
-    for (const ws of r.sentences.slice(fi + 1, fi + 3)) synth(sentenceOf(ws).text);
+    if (warmK !== key || S.on) return;     // moved on (or Listen started) while the text was read
+    for (const ws of new Set(ok)) synth(sentenceOf(splitStart(ws)[0]).text, false, true);
+    if (first) { const sp = splitStart(first); if (sp[1]) synth(sentenceOf(Object.assign(sp[1], { cont: true })).text, false, true); }
+    for (const ws of r.sentences.slice(fi + 1, fi + 3)) synth(sentenceOf(ws).text, false, true);
   })();
 }
 function tick() {
@@ -882,7 +891,7 @@ if ('mediaSession' in navigator) {
 $('bListen').onclick = () => { if (!S.on) open(); else close(); };
 // get the voice ready before it is asked for: on pointing at Listen, and soon after opening for people who listen
 $('bListen').addEventListener('pointerenter', e => { if (MAG.text && e.pointerType === 'mouse' && !CRASHED && CRASHES < 2) startEngine(); });
-if (store.get('mag.ttsUsed') && MAG.text && !CRASHED && !MOBILE) (window.requestIdleCallback || setTimeout)(() => startEngine(), { timeout: 4000 });
+if (store.get('mag.ttsUsed') && MAG.text && !CRASHED && CRASHES < 2 && !MOBILE) (window.requestIdleCallback || setTimeout)(() => startEngine(), { timeout: 4000 });
 $('laPlay').onclick = () => { if (S.playing) pause(); else play(); };
 $('laBack').onclick = () => skip(-1);
 $('laFwd').onclick = () => skip(1);
