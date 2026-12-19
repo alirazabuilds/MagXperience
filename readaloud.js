@@ -679,15 +679,16 @@ function drawMarks() {
   const k = R.settledSpread(), wi = currentWord();
   // the sentence: one band per line, only over the part of the line that belongs to it
   const bandsW = [];
+  const big = l => /^[A-Z]$/.test((l.full || l).text);   // a drop cap: a giant first letter, not marked
   for (const l of it.lines) {
-    if (l.k !== k) continue;
+    if (l.k !== k || big(l)) continue;
     const ws = it.words.filter(w => w.line === l); if (!ws.length) continue;
     const off = l.cut || 0;
     bandsW.push(worldRect(l, ws[0].a + off, ws[ws.length - 1].b + off, 0.10, 0.10));
   }
   // the word being said glides along the line, and jumps when it changes line
   const w = it.words[wi]; let wr = null;
-  if (w && w.line.k === k) {
+  if (w && w.line.k === k && !big(w.line)) {
     const l = w.line, off = l.cut || 0;
     wr = worldRect(l, w.a + off, w.b + off, 0.16, 0.16);
     if (!wordNow || !wordShown || wordShown.line !== l) wordNow = wr.slice();
