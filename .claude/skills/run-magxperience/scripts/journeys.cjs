@@ -40,21 +40,47 @@ async function waitFor(page, fn, arg, timeout = 30000, every = 250) {
 }
 async function shot(page, name) { const f = path.join(OUT, `${String(++shotN).padStart(2, '0')}-${name}.png`); await page.screenshot({ path: f }); return f; }
 
-// "Is this a black / blank screen?" — decodes the screenshot in a scratch page and measures it.
+// "Are the pages black / blank?" — decodes the screenshot in a scratch page and measures only the
+// visible page interiors (not the desk or toolbar, which would hide a black page behind a light desk).
 let probe;
-async function pixelStats(file) {
+async function pixelStats(file, rects, vw) {
   const b64 = fs.readFileSync(file).toString('base64');
-  return probe.evaluate(async src => {
+  return probe.evaluate(async ([src, rects, vw]) => {
     const img = new Image(); img.src = src; await img.decode();
     const c = new OffscreenCanvas(img.width, img.height); const g = c.getContext('2d'); g.drawImage(img, 0, 0);
-    const d = g.getImageData(0, 0, img.width, img.height).data; let sum = 0, sum2 = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4 * 97) { const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; sum += l; sum2 += l * l; n++; }
-    const mean = sum / n; return { mean: Math.round(mean), sd: Math.round(Math.sqrt(sum2 / n - mean * mean)) };
-  }, 'data:image/png;base64,' + b64);
+    const sc = img.width / vw, out = [];
+    for (const r of rects) {
+      const x = Math.max(0, Math.round(r.x * sc)), y = Math.max(0, Math.round(r.y * sc));
+      const w = Math.min(img.width - x, Math.round(r.w * sc)), h = Math.min(img.height - y, Math.round(r.h * sc));
+      if (w < 4 || h < 4) continue;
+      const d = g.getImageData(x, y, w, h).data; let sum = 0, sum2 = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4 * 37) { const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; sum += l; sum2 += l * l; n++; }
+      const mean = sum / n; out.push({ mean: Math.round(mean), sd: Math.round(Math.sqrt(Math.max(0, sum2 / n - mean * mean))) });
+    }
+    return out;
+  }, ['data:image/png;base64,' + b64, rects, vw]);
 }
+// screen rectangles of the pages showing now, inset 8% so edges and shadows don't count
+const pageRects = page => page.evaluate(() => {
+  const R = window.__read, k = R.settledSpread ? R.settledSpread() : R.targetSpread(), [l, r] = R.pagesOfSpread(k), out = [];
+  for (const [side, on] of [[-1, l > 0], [1, r > 0]]) {
+    if (!on) continue;
+    const rc = R.pageRectWorld(side, [0, 0, 1, 1]), a = R.worldToScreen(rc.x0, rc.y0), b = R.worldToScreen(rc.x1, rc.y1);
+    const x0 = Math.max(0, Math.min(a.x, b.x)), x1 = Math.min(innerWidth, Math.max(a.x, b.x)), y0 = Math.max(0, Math.min(a.y, b.y)), y1 = Math.min(innerHeight, Math.max(a.y, b.y));
+    const ix = (x1 - x0) * 0.08, iy = (y1 - y0) * 0.08;
+    out.push({ side, x: x0 + ix, y: y0 + iy, w: x1 - x0 - 2 * ix, h: y1 - y0 - 2 * iy });
+  }
+  return { rects: out, vw: innerWidth };
+});
 async function notBlank(page, name, label) {
-  const f = await shot(page, name); const s = await pixelStats(f);
-  return check(`${label}: screen shows something (not black/blank)`, s.mean > 25 && s.sd > 12, `luma mean ${s.mean}, spread ${s.sd}`);
+  const f = await shot(page, name);
+  const { rects, vw } = await pageRects(page);
+  if (!rects.length) return check(`${label}: pages are drawn (not black/blank)`, false, 'no page on screen');
+  const st = await pixelStats(f, rects, vw);
+  // a real page is light paper (mean well above black) or has visible detail (text, photos); a black or empty
+  // canvas is dark and flat. Every visible page must pass.
+  const ok = st.length === rects.length && st.every(s => s.mean > 40 && (s.sd > 6 || s.mean > 120));
+  return check(`${label}: pages are drawn (not black/blank)`, ok, st.map((s, i) => `${rects[i].side < 0 ? 'left' : 'right'} page luma ${s.mean} ±${s.sd}`).join(', '));
 }
 
 const lib = page => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('mag.lib.v1')) || {}; } catch (e) { return {}; } });
@@ -68,7 +94,9 @@ async function openMag(page, id) {
   return waitFor(page, () => window.__ready === true && !!window.__read, null, 60000);
 }
 const spread = page => page.evaluate(() => window.__read.targetSpread());
-const settled = page => waitFor(page, () => window.__read.turns.length === 0, null, 8000, 100);
+const settled = page => waitFor(page, () => window.__read.turns.length === 0, null, 20000, 100);
+// back to the cover (Home riffles through the sheets, which takes a while on slow software rendering)
+const goHome = async page => { await page.keyboard.press('Home'); await waitFor(page, () => window.__read.turns.length === 0 && window.__read.targetSpread() === 0, null, 30000, 100); await sleep(300); };
 
 async function newContext(opts) {
   return chromium.launchPersistentContext(PROFILE, {
@@ -123,14 +151,14 @@ function watchConsole(page, tag) {
 
     if (ONLY.some(j => ['turns', 'guided', 'contents', 'listen'].includes(j))) {
       check('Open: magazine opens from the shelf', await openMag(page, magId));
-      await sleep(800); await notBlank(page, 'magazine-cover', 'Laptop magazine cover');
+      await goHome(page); await sleep(500); await notBlank(page, 'magazine-cover', 'Laptop magazine cover');
     }
 
     if (ONLY.includes('turns')) {
       log('— page turns: keys, toolbar, dragging a corner');
       // frame rate during a turn: page physics must hold up on slow machines too (low-power laptops, phones in Low Power Mode run at 30 fps)
       const fr = await page.evaluate(() => new Promise(res => { const ts = []; window.__api.flip(1); const f = t => { ts.push(t); if (ts.length < 25) requestAnimationFrame(f); else { const d = ts.slice(1).map((x, i) => x - ts[i]); res(Math.round(1000 / (d.reduce((a, b) => a + b) / d.length))); } }; requestAnimationFrame(f); }));
-      await settled(page); await page.keyboard.press('Home'); await settled(page); await sleep(400);
+      await settled(page); await goHome(page);
       note('Turns: frame rate while a page turns', `${fr} fps on this machine (software WebGL here; a laptop GPU gives 60+). Dragging must also work at 20–30 fps.`);
       const s0 = await spread(page);
       await page.keyboard.press('ArrowRight'); await sleep(250); await shot(page, 'turn-mid-flight'); await settled(page);
@@ -174,7 +202,7 @@ function watchConsole(page, tag) {
 
     if (ONLY.includes('contents')) {
       log('— contents and all pages');
-      await page.keyboard.press('Home'); await settled(page);   // start from the cover, so the jump below always lands somewhere new
+      await goHome(page);   // start from the cover, so the jump below always lands somewhere new
       await page.keyboard.press('c'); await sleep(700);
       const n = await page.$$eval('#tocList button, #tocList a, #tocList [data-p]', els => els.length).catch(() => 0);
       check('Contents: C opens the list with entries from the bookmarks', n >= 4, `${n} entries`);
@@ -190,7 +218,7 @@ function watchConsole(page, tag) {
 
     if (ONLY.includes('listen')) {
       log('— listen: read aloud, then switch voice mid-sentence (first run downloads ~90 MB voice)');
-      await page.keyboard.press('Home'); await settled(page); await page.keyboard.press('ArrowRight'); await settled(page);
+      await goHome(page); await page.keyboard.press('ArrowRight'); await settled(page);
       await page.keyboard.press('a'); await sleep(1500); await shot(page, 'listen-starting');
       const t0 = Date.now();
       const playing = await waitFor(page, () => { const s = window.READ && window.READ.state(); return s && s.playing && s.word != null && s.voice ? s : null; }, null, 5 * 60000, 500);
