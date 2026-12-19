@@ -380,7 +380,15 @@ async function seekTo(k, stop, at) {
   await buildFrom(k); if (gen !== S.gen) return;
   const atLine = l => at && l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004;
   const inStop = l => stop && stop.kind === 'col' && l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
+  // a picture stop: start on the picture itself (or, failing that, its first caption sentence)
+  const sameR = (a, b) => a && b && (a === b || a.every((v, j) => Math.abs(v - b[j]) < 1e-6));
+  const isFig = r => stop && stop.kind === 'fig' && (sameR(r, stop.r) || (stop.twin && sameR(r, stop.twin.r)));
   const find = () => {
+    if (stop && stop.kind === 'fig') {
+      let f = S.list.findIndex(s => s.fig && s.k === k && isFig(s.r));
+      if (f < 0) f = S.list.findIndex(s => !s.art && isFig(s.figStop));
+      if (f >= 0) return f;
+    }
     let i = at ? S.list.findIndex(s => !s.art && s.lines.some(atLine)) : -1;
     if (i < 0) i = S.list.findIndex(s => !s.art && inStop(s.lines[0]));
     if (i < 0) i = S.list.findIndex(s => !s.art && s.lines.some(inStop));

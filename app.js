@@ -1132,7 +1132,8 @@ function guideAt(px, py) {
 }
 // Guided reading shows where you are for a moment after each move, then gets out of the way.
 // The keys are shown only the first few times guided reading is used.
-let readHintT = 0, readHintSeen = +(localStorage.getItem('mag.guideHints') || 0), readHintSession = false;
+let readHintT = 0, readHintSeen = 0, readHintSession = false;
+try { readHintSeen = +(localStorage.getItem('mag.guideHints') || 0) || 0; } catch (e) {}
 function updateReadUI(st) {
   const el = $('readHint');
   clearTimeout(readHintT);
