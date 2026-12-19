@@ -50,7 +50,7 @@ async function pump() {
         const t0 = performance.now();
         const out = await tts.generate(job.text, { voice: job.voice, speed: job.speed });
         const pcm = out.audio instanceof Float32Array ? out.audio : new Float32Array(out.audio);
-        postMessage({ type: 'audio', id: job.id, pcm, sr: out.sampling_rate, ms: performance.now() - t0 }, [pcm.buffer]);
+        postMessage({ type: 'audio', id: job.id, pcm, sr: out.sampling_rate, voice: job.voice, speed: job.speed, ms: performance.now() - t0 }, [pcm.buffer]);
       } catch (e) { postMessage({ type: 'fail', id: job.id, message: String(e && e.message || e) }); }
     }
   } finally { busy = false; }

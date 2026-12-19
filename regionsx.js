@@ -37,10 +37,20 @@ export function textLines(items, vt) {
   }
   for (const L of lines) {
     L.y0 = L.base - L.size * 0.78; L.y1 = L.base + L.size * 0.22;
-    // the line's text, pieces in reading order, with a space where there is a visible gap
-    let t = '', end = -1e9;
-    for (const q of L.parts.sort((a, b) => a.x0 - b.x0)) { if (t && q.x0 - end > 0.12 * L.size && !/\s$/.test(t) && !/^\s/.test(q.str)) t += ' '; t += q.str; end = Math.max(end, q.x1); }
-    L.text = t.replace(/\s+/g, ' ').trim(); delete L.parts; delete L.str;
+    // the line's text, pieces in reading order, with a space where there is a visible gap.
+    // pieces keeps where each run of text sits (characters i0..i1 span x0..x1), so a word can be found exactly
+    let t = '', end = -1e9; const pieces = [];
+    for (const q of L.parts.sort((a, b) => a.x0 - b.x0)) {
+      const str = q.str.replace(/\u00ad/g, '').replace(/\s+/g, ' ');
+      if (t && q.x0 - end > 0.12 * L.size && !/\s$/.test(t) && !/^\s/.test(str)) t += ' ';
+      if (/\s$/.test(t) && /^\s/.test(str)) t = t.slice(0, -1);
+      const i0 = t.length; t += str; pieces.push({ i0, i1: t.length, x0: q.x0, x1: q.x1 });
+      end = Math.max(end, q.x1);
+    }
+    const lead = t.length - t.trimStart().length;
+    L.text = t.trim();
+    L.pieces = pieces.map(p => ({ ...p, i0: Math.max(0, p.i0 - lead), i1: Math.min(L.text.length, p.i1 - lead) })).filter(p => p.i1 > p.i0);
+    delete L.parts; delete L.str;
   }
   return lines;
 }
