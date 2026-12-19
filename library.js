@@ -278,7 +278,7 @@ function build() {
   root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Your library');
   root.innerHTML = `
     <div class="lhead">
-      <div><h2>Your library</h2><p class="lsub"></p></div>
+      <div><p class="lbrand" aria-label="MagXperience">Mag<i>X</i>perience</p><h2>Your library</h2><p class="lsub"></p></div>
       <div class="ltabs lkinds" role="tablist" aria-label="Shelf">
         <button role="tab" data-k="magazine">Magazines</button><button role="tab" data-k="book">Books</button><button role="tab" data-k="paper">Papers</button>
       </div>

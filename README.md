@@ -1,8 +1,8 @@
-# Magazine Reader
+# MagXperience
 
-A magazine shelf for PDF magazines. Pages turn like real paper (WebGL page curl), with guided column-by-column reading, zoom, and five reading looks (Gallery, Antique, Candlelight, Sunday, Newsprint).
+A reading shelf for PDF magazines, books and research papers. Pages turn like real paper (WebGL page curl), with guided column-by-column reading, zoom, and five reading looks (Gallery, Antique, Candlelight, Sunday, Newsprint).
 
-- **Magazines and books**, each on its own shelf. Add several PDFs at once; they are converted in the background and the work resumes if the tab is reloaded.
+- **Magazines, books and papers**, each on its own shelf. Add several PDFs at once; they are converted in the background and the work resumes if the tab is reloaded.
 - **Read aloud** (headphones button or A): a natural AI voice (Kokoro, 8 voices) reads to you, running on your own computer, free, with no account or key. The bottom toolbar changes shape into the player (back, play, forward, voice and speed), and changes back when you stop. The camera follows the column being read, a highlighter marks the sentence and the spoken word under the ink, pages turn by themselves, and pictures, charts and sidebars get their own stop with their captions read. Changing the voice or speed carries on from the same word. The voice downloads once (about 90 MB; about 310 MB on a dedicated graphics card) and stays through app updates, then works offline. Sentences already heard, and the first words of the page you are on, are kept ready so Listen starts at once. Phones use the small voice. While listening: Space pauses, ← → skip a sentence, ↑ ↓ jump a column, Esc stops; laptop media keys work too.
 - **Night reading** for the Gallery look (moon button or N): a dim, warm page on a dark desk, never inverted.
 - **No server, no account.** Open the page, add a PDF. It is turned into pages inside your browser and saved in that browser's storage (IndexedDB). Nothing is uploaded anywhere.

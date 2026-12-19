@@ -2,9 +2,9 @@
 // Your magazines are not here; they live in the browser's IndexedDB.
 // Only this app's own old copies are cleared on an update. The voice model ("transformers-cache", "kokoro-voices")
 // lives in its own caches and must survive updates: it is a large download.
-const CACHE = 'magreader-v7';
+const CACHE = 'magreader-v8';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'library.js', 'pdfimport.js', 'regionsx.js', 'readaloud.js', 'tts-worker.js', 'words.txt', 'manifest.webmanifest',
-  'antique/paper.webp', 'antique/wood.webp', 'antique/marble.webp', 'antique/leather.webp', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'antique/paper.webp', 'antique/wood.webp', 'antique/marble.webp', 'antique/leather.webp', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('magreader-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 const OK_HOSTS = ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
