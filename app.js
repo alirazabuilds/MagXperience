@@ -639,10 +639,15 @@ function stepTurn(t, dt) {
     else aim = target;
     // critically damped spring toward aim
     const k = t.mode === 'drag' ? 900 : t.mode === 'peek' ? 260 : 210 * t.stiff, c = 2 * Math.sqrt(k);
-    const ax = k * (aim.x - t.P.x) - c * t.V.x, ay = k * (aim.y - t.P.y) - c * t.V.y;
-    t.V.x += ax * dt; t.V.y += ay * dt;
-    t.P.x += t.V.x * dt; t.P.y += t.V.y * dt;
-    constrain(t, t.P);
+    // small fixed steps: one big step of a stiff spring overshoots and blows up when frames are slow
+    // (below ~30 fps: battery saver, Low Power Mode, busy machine), so a dragged page would snap back or stick
+    const n = Math.max(1, Math.ceil(dt * 240)), h = dt / n;
+    for (let i = 0; i < n; i++) {
+      const ax = k * (aim.x - t.P.x) - c * t.V.x, ay = k * (aim.y - t.P.y) - c * t.V.y;
+      t.V.x += ax * h; t.V.y += ay * h;
+      t.P.x += t.V.x * h; t.P.y += t.V.y * h;
+      constrain(t, t.P);
+    }
     if (t.mode === 'release') {
       const dist = Math.hypot(aim.x - t.P.x, aim.y - t.P.y), sp = Math.hypot(t.V.x, t.V.y);
       if (t.target === 'complete' && (t.P.x <= T.x + 0.004 || (dist < 0.004 && sp < 0.05))) { t.P.x = T.x; t.P.y = T.y; t.done = true; }
@@ -1594,7 +1599,8 @@ function articleAt(k) {
 }
 function updateUI() {
   const k = targetSpread();
-  $('folio').textContent = folioText(k);
+  // the 'of 128' and 'Pages' parts can fold away on a phone-sized toolbar
+  $('folio').innerHTML = folioText(k).replace(/^(Pages? )/, '<span class="fx">$1</span>').replace(/ (of \d+)$/, '<span class="fx"> $1</span>');
   $('progFill').style.width = (k / LAST * 100) + '%';
   strip.querySelectorAll('.here').forEach(b => b.classList.remove('here'));
   const sb = strip.querySelector(`[data-k="${k}"]`); if (sb) { sb.classList.add('here'); sb.setAttribute('aria-selected', 'true'); }
@@ -1828,6 +1834,7 @@ $('bZoomIn').onclick = () => setZoom(view.zoomTarget * 1.5);
 $('bZoomOut').onclick = () => setZoom(view.zoomTarget / 1.5);
 $('bZoomReset').onclick = () => setZoom(1);
 $('bFull').onclick = toggleFull;
+if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('bFull').hidden = true;   // iPhone Safari: pages can't go full screen
 $('bLook').onclick = e => { e.stopPropagation(); const m = $('lookMenu'); m.hidden = !m.hidden; $('bLook').setAttribute('aria-expanded', String(!m.hidden)); };
 $('lookMenu').addEventListener('click', e => { const b = e.target.closest('[data-look]'); if (!b) return; setLook(b.dataset.look); $('lookMenu').hidden = true; $('bLook').setAttribute('aria-expanded', 'false'); });
 addEventListener('pointerdown', e => { if (!e.target.closest('#lookMenu,#bLook')) $('lookMenu').hidden = true; });
