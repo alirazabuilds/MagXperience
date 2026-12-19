@@ -10,3 +10,13 @@ A reading shelf for PDF magazines, books and research papers. Pages turn like re
 - This repository holds only the app's code. No magazines are included.
 
 Keys: ← → turn pages, Space guided reading, A read aloud, C contents, G all pages, M reading look, L library, F full screen.
+
+## Developing
+
+Every change is checked in a real browser before its pull request, by walking the app like a reader: importing a magazine, a book and papers, turning pages, guided reading, Listen with a voice change, the library shelves, and a phone-sized screen. Checks use real documents (a magazine, a book and a research paper) kept outside this repo; the steps and scripts are in [.claude/skills/run-magxperience](.claude/skills/run-magxperience/SKILL.md):
+
+```bash
+.claude/skills/run-magxperience/scripts/setup.sh    # once: local pdf.js + voice engine, test documents
+.claude/skills/run-magxperience/scripts/serve.sh    # http://localhost:8090/
+node .claude/skills/run-magxperience/scripts/journeys.cjs   # report, screenshots and videos in test-output/
+```
