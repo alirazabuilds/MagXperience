@@ -149,6 +149,7 @@ const sayCache = (() => {
   const tx = async (mode, f) => { const d = await open(); if (!d) return null; return new Promise(res => { try { const t = d.transaction('said', mode); const r = f(t.objectStore('said')); t.oncomplete = () => res(r && r.result); t.onerror = t.onabort = () => res(null); } catch (e) { res(null); } }); };
   let puts = 0;
   return {
+    clear: () => tx('readwrite', st => st.clear()).catch(() => null),
     get: key => tx('readonly', st => st.get(key)).then(v => v ? { pcm: v.pcm, sr: v.sr, voice: v.voice, speed: v.speed, ms: 0, cached: true } : null).catch(() => null),
     put(key, m) {
       tx('readwrite', st => st.put({ t: Date.now(), pcm: m.pcm, sr: m.sr, voice: m.voice, speed: m.speed }, key));
@@ -804,7 +805,9 @@ function switchDevice(d) {
   for (const k of [...inflight.keys()]) settle(k, null);
   for (const r of waiting.values()) r(null); waiting.clear();
   memo.clear(); pace.mpc = 0;
-  info(); startEngine(); restartHere();
+  info(); startEngine();
+  // the sound kept from the other device goes too, or a faulty graphics card's recordings would keep playing
+  sayCache.clear().then(() => restartHere());
 }
 function setPlayIcon(playing) {
   barEl.classList.toggle('playing', playing);
