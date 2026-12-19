@@ -4,6 +4,8 @@
 #   gitignored pdfjs/ and vendor/ folders. On localhost the app loads these instead of
 #   cdn.jsdelivr.net (which sandboxed containers often can't reach).
 # - Makes the test PDFs (magazine, book) and downloads two arXiv papers into test-pdfs/.
+# - Installs Playwright and its Chromium into the gitignored .tools/ if node can't already find them.
+# Needs: node 18+, npm, python3, git, curl (and ffmpeg for mp4 videos; without it they stay .webm).
 # Safe to re-run: skips anything already present.
 set -euo pipefail
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -29,6 +31,16 @@ if [ ! -f vendor/kokoro.web.js ] || [ ! -f vendor/ort/ort-wasm-simd-threaded.was
   mkdir -p vendor/ort
   cp "$TMP"/k/package/dist/kokoro.web.js vendor/
   cp "$TMP"/o/package/dist/ort-wasm-simd-threaded*.{mjs,wasm} vendor/ort/
+fi
+
+echo "== Playwright + Chromium (the browser the journeys drive)"
+if node -e "require('playwright')" 2>/dev/null; then
+  echo "  using the Playwright already installed"
+elif [ -f .tools/node_modules/playwright/package.json ]; then
+  echo "  using .tools/node_modules/playwright"
+else
+  npm install --silent --no-save --prefix .tools playwright >/dev/null
+  (cd .tools && npx --yes playwright install --with-deps chromium) || (cd .tools && npx --yes playwright install chromium)
 fi
 
 echo "== test PDFs"

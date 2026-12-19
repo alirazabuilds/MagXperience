@@ -7,12 +7,17 @@
 //
 // Needs: the app served on --url (scripts/serve.sh) and test PDFs in test-pdfs/ (scripts/setup.sh).
 // Exit code 0 only when every check passed.
-const { chromium, devices } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
 const ROOT = execFileSync('git', ['-C', __dirname, 'rev-parse', '--show-toplevel']).toString().trim();
+// Playwright: a global install if there is one, else the copy setup.sh puts in .tools/
+const { chromium, devices } = (() => {
+  try { return require('playwright'); } catch (e) {}
+  try { return require(path.join(ROOT, '.tools', 'node_modules', 'playwright')); } catch (e) {}
+  console.error('Playwright not found. Run .claude/skills/run-magxperience/scripts/setup.sh first.'); process.exit(2);
+})();
 const args = process.argv.slice(2);
 const arg = (k, d) => { const i = args.indexOf('--' + k); return i < 0 ? d : (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true); };
 const URL0 = String(arg('url', 'http://localhost:8090/'));

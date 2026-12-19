@@ -17,6 +17,8 @@ So every change is checked by **walking the app the way a reader would** and kee
 .claude/skills/run-magxperience/scripts/setup.sh
 ```
 
+- Needs node 18+, npm, python3, git, curl, and ffmpeg (for mp4 videos). Installs Playwright
+  and its Chromium into the gitignored `.tools/` unless node can already find Playwright.
 - Copies pdf.js 6.5.438, kokoro-js 1.2.1 and its ONNX runtime from the npm registry into
   the gitignored `pdfjs/` and `vendor/`. On `localhost` the app loads these instead of
   `cdn.jsdelivr.net`, which sandboxed containers usually can't reach. If you bump a version
