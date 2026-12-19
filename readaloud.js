@@ -23,7 +23,17 @@ const opts = {
 };
 const AHEAD = Math.max(2, Math.min(20, +(/[?&]ttsahead=(\d+)/.exec(location.search) || [])[1] || 3));
 const DEBUG = /[?&]ttsdebug\b/.test(location.search);
-const WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) ? 'wasm' : 'auto';
+// Phones (and computers short of memory) get the small version of the voice (~90 MB, on the processor):
+// the big graphics-card one (~310 MB) can be more than a phone browser allows a page, and the page crashes.
+// If loading the voice ever stopped half-way without the page closing normally (a crash), the small one is
+// used from then on, and the voice is not loaded again by itself.
+const MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const CRASHED = !!store.get('mag.ttsLoad');
+const CRASHES = (+store.get('mag.ttsCrashes') || 0) + (CRASHED ? 1 : 0);
+if (CRASHED) { store.set('mag.ttsCrashes', String(CRASHES)); store.set('mag.ttsSafe', '1'); store.set('mag.ttsLoad', ''); try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} }
+const SAFE = MOBILE || (navigator.deviceMemory && navigator.deviceMemory <= 4) || store.get('mag.ttsSafe') === '1';
+let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE ? 'wasm' : (store.get('mag.ttsDevice') || 'auto');
+addEventListener('pagehide', () => { try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} });
 
 // ---------- the voice engine (workers) ----------
 // One worker on a graphics card. Without one, a few workers share the sentences, one per spare core.
@@ -35,15 +45,15 @@ function spawn(first) {
   const slot = { w, busy: null, ready: false, t0: performance.now() };
   w.onmessage = e => {
     const m = e.data;
-    if (m.type === 'progress') { if (first && engine === 'loading' && m.total > 4e6) { status(`Downloading the voice, just this once · ${Math.round(m.loaded / 1048576)} of ${Math.round(m.total / 1048576)} MB`); bar(m.loaded / m.total); } }
+    if (m.type === 'progress') { if (first && engine === 'loading' && m.total > 4e6 && m.loaded < m.total * 0.995) { loadMsg = `Downloading the voice · first time only · ${Math.round(m.loaded / 1048576)} of ${Math.round(m.total / 1048576)} MB`; loadRing = m.loaded / m.total; status(loadMsg); ring('prog', loadRing); } else if (first && engine === 'loading' && loadRing != null) { loadMsg = 'Getting the voice ready…'; loadRing = null; status(loadMsg); ring('spin'); } }
     else if (m.type === 'ready') {
       slot.ready = true; if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
       if (first) {
-        engine = 'ready'; S.device = m.device; bar(0); if (S.on && !S.src) status(S.playing ? 'Starting…' : 'Ready');
+        engine = 'ready'; S.device = m.device; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
         if (m.device === 'wasm') {
           // cross-origin isolated, one worker already uses several cores; otherwise a few single-core workers share the work
           const hc = navigator.hardwareConcurrency || 4;
-          const extra = self.crossOriginIsolated ? (hc >= 8 ? 1 : 0) : Math.max(0, Math.min(2, Math.floor(hc / 2) - 1));
+          const extra = SAFE ? 0 : self.crossOriginIsolated ? (hc >= 8 ? 1 : 0) : Math.max(0, Math.min(2, Math.floor(hc / 2) - 1));
           for (let i = 0; i < extra; i++) spawn(false);
         }
       }
@@ -54,9 +64,10 @@ function spawn(first) {
       engineFailed('The voice could not load. Check the connection, then press play to try again.');
     }
     else if (m.type === 'audio' || m.type === 'fail') {
-      if (m.ms && slot.busyLen) { const v = m.ms / slot.busyLen; pace.mpc = pace.mpc ? pace.mpc * 0.7 + v * 0.3 : v; }
+      if (m.ms && slot.busyLen) { const v = m.ms / slot.busyLen; pace.mpc = pace.mpc ? pace.mpc * 0.7 + v * 0.3 : v; store.set('mag.ttsPace', pace.mpc.toFixed(1));  if (!menu.hidden) info(); }
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
+      if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
     }
@@ -68,38 +79,73 @@ function spawn(first) {
 }
 // The first worker failed: stop everything, and forget every queued sentence so a retry voices them again.
 function engineFailed(msg) {
+  try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {}
   engine = 'error'; for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0;
   for (const it of S.list) if (!it.res) it.job = null;
   for (const r of waiting.values()) r(null); waiting.clear();
   S.playing = false; setPlayIcon(false);
-  status(msg);
+  status(msg, { ms: 8000 }); ring('');
 }
 function startEngine() {
   if (pool.length) return;
-  engine = 'loading'; status('Getting the voice ready…');
+  store.set('mag.ttsLoad', String(Date.now()));
+  engine = 'loading'; loadMsg = 'Getting the voice ready…'; loadRing = null; status(loadMsg); ring('spin');
   spawn(true);
 }
 function dispatch() {
   for (const slot of pool) {
     if (!jobs.length) return;
     if (slot.busy || (!slot.ready && pool.indexOf(slot) > 0)) continue;
-    const j = jobs.shift(); slot.busy = j.id; slot.busyAt = performance.now(); slot.busyLen = j.text.length;
+    const j = jobs.shift(); slot.busy = j.id; slot.key = j.key; slot.busyAt = performance.now(); slot.busyLen = j.text.length;
     slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE });
   }
 }
 function synth(text, now) {          // now: the sentence the listener is waiting for goes to the front
   startEngine();
-  const id = ++jobSeq;
+  const id = ++jobSeq, voice = opts.voice, speed = opts.speed, key = voice + '|' + speed + '|' + text;
   const p = new Promise(res => waiting.set(id, res));
-  jobs[now ? 'unshift' : 'push']({ id, text, voice: opts.voice, speed: opts.speed });
-  dispatch();
-  return { id, p };
+  const o = { id, p }; p.then(r => { o.done = true; });
+  const hit = memo.get(key);
+  if (hit) { memo.delete(key); memo.set(key, hit); waiting.get(id)(hit); waiting.delete(id); return o; }
+  const job = { id, text, voice, speed, key };
+  // said before (here or in an earlier visit)? then it plays at once, even before the voice has loaded
+  sayCache.get(key).then(r => {
+    if (!waiting.has(id)) return;                      // no longer wanted
+    if (r) { remember1(key, r); const f = waiting.get(id); waiting.delete(id); f(r); return; }
+    jobs[now ? 'unshift' : 'push'](job); dispatch();
+  });
+  return o;
 }
+// ---------- what was said, kept: the last few dozen sentences, in memory and in the browser ----------
+const memo = new Map();
+function remember1(key, r) { memo.set(key, r); while (memo.size > 40) memo.delete(memo.keys().next().value); }
+const sayCache = (() => {
+  let db = null;
+  const open = () => db || (db = new Promise(res => {
+    try {
+      const q = indexedDB.open('magreader-voice', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('said').createIndex('t', 't');
+      q.onsuccess = () => res(q.result); q.onerror = () => res(null);
+    } catch (e) { res(null); }
+  }));
+  const tx = async (mode, f) => { const d = await open(); if (!d) return null; return new Promise(res => { try { const t = d.transaction('said', mode); const r = f(t.objectStore('said')); t.oncomplete = () => res(r && r.result); t.onerror = t.onabort = () => res(null); } catch (e) { res(null); } }); };
+  let puts = 0;
+  return {
+    get: key => tx('readonly', st => st.get(key)).then(v => v ? { pcm: v.pcm, sr: v.sr, voice: v.voice, speed: v.speed, ms: 0, cached: true } : null).catch(() => null),
+    put(key, m) {
+      tx('readwrite', st => st.put({ t: Date.now(), pcm: m.pcm, sr: m.sr, voice: m.voice, speed: m.speed }, key));
+      if (++puts % 10) return;
+      // keep the newest 40 sentences (a few MB)
+      tx('readwrite', st => { const c = st.count(); c.onsuccess = () => { let n = c.result - 40; if (n <= 0) return; st.index('t').openKeyCursor().onsuccess = e => { const cur = e.target.result; if (!cur || n-- <= 0) return; st.delete(cur.primaryKey); cur.continue(); }; }; return c; });
+    },
+  };
+})();
 // a queued sentence nobody needs any more (skipped past): take it out of the queue before a worker starts it
 function drop(it) {
   if (!it.job || it.res) return;
   const q = jobs.findIndex(j => j.id === it.job.id);
-  if (q >= 0) { jobs.splice(q, 1); const r = waiting.get(it.job.id); waiting.delete(it.job.id); if (r) r(null); }
+  if (q >= 0) jobs.splice(q, 1);
+  const r = waiting.get(it.job.id); waiting.delete(it.job.id); if (r) r(null);
   it.job = null;
 }
 // After a voice change or a jump, CPU workers still busy with sentences nobody wants are replaced at once
@@ -124,8 +170,12 @@ function pageLines(p) {
   if (!pageCache.has(p)) pageCache.set(p, Promise.resolve(MAG.text ? MAG.text(p) : null).catch(() => null));
   return pageCache.get(p);
 }
+// everyday English words (from word-frequency lists), to tell a word broken over two lines from two words
+let COMMON = new Set();
+const commonReady = fetch('words.txt').then(r => r.ok ? r.text() : '').then(t => { COMMON = new Set(t.split(/\s+/)); }).catch(() => {});
 // lines of one spread that fall inside its reading columns, column by column
 async function spreadLines(k) {
+  await commonReady;
   const [L, Rp] = R.pagesOfSpread(k), out = [];
   const REG = R.regions();
   for (const [page, side] of [[L, -1], [Rp, 1]]) {
@@ -136,7 +186,7 @@ async function spreadLines(k) {
       const text = l.text.replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim();
       // where each run of characters sits, as a fraction of the page width (only if the text came through unchanged)
       const pieces = l.pieces && text === l.text ? l.pieces.map(p => ({ i0: p.i0, i1: p.i1, x0: p.x0 / t.W, x1: p.x1 / t.W })) : null;
-      return { box: [l.x0 / t.W, l.y0 / t.H, l.x1 / t.W, l.y1 / t.H], text, pieces };
+      return { box: [l.x0 / t.W, l.y0 / t.H, l.x1 / t.W, l.y1 / t.H], text, pieces, hy: l.hy || /\u00ad\s*$/.test(l.text) };
     }).filter(l => l.text);
     const used = new Set();
     regs.forEach((r, ri) => {
@@ -145,7 +195,17 @@ async function spreadLines(k) {
         const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2;
         return cx >= r[0] - 0.01 && cx <= r[2] + 0.01 && cy >= r[1] - 0.006 && cy <= r[3] + 0.006;
       }).sort((a, b) => a.box[1] - b.box[1] || a.box[0] - b.box[0]);
-      for (const l of mine) { used.add(l); out.push({ k, side, ri, page, box: l.box, text: l.text, pieces: l.pieces }); }
+      // pdf.js drops soft hyphens, so "Tri-/ceratops" arrives as two words. In a justified column the line
+      // stops short of the right edge by about a hyphen's width there: that line's last word carries on.
+      const ar = t.H / t.W, hs = mine.map(l => (l.box[3] - l.box[1]) * ar).sort((a, b) => a - b), em = hs[hs.length >> 1] || 0;
+      const right = Math.max(...mine.map(l => l.box[2])), flush = mine.filter(l => right - l.box[2] < 0.12 * em).length;
+      if (em && mine.length >= 4 && flush >= 0.6 * mine.length) mine.forEach((l, i) => {
+        const nx = mine[i + 1], gap = right - l.box[2];
+        const w1 = (/[a-z]+$/.exec(l.text) || [''])[0], w2 = nx ? (/^[a-z]+/.exec(nx.text) || [''])[0] : '';
+        // two everyday words ("frame / work", "theory / was") stay two words: said apart they sound the same anyway
+        if (nx && !l.hy && w1 && w2 && !/['’]\w*$/.test(l.text) && gap > 0.25 * em && gap < 0.65 * em && !(COMMON.has(w1) && COMMON.has(w2))) { l.hy = true; if (DEBUG) console.log("[hy]", (gap / em).toFixed(2), l.text.slice(-12), "|", nx.text.slice(0, 12)); }
+      });
+      for (const l of mine) { used.add(l); out.push({ k, side, ri, page, box: l.box, text: l.text, pieces: l.pieces, hy: l.hy }); }
     });
   }
   return out;
@@ -167,15 +227,21 @@ const PAUSE = w => /[.!?…]["”’)\]]*$/.test(w) ? 2.2 : /[;:]$/.test(w) ? 1.
 // cut the running text into sentences; returns complete sentences (as words) and the unfinished tail
 function cutSentences(lines, final) {
   let text = ''; const words = [];
-  let drop = false;
+  let drop = false, prevHy = false;
   for (const l of lines) {
     const t = l.text;
     if (text) {
       if (drop) {}                                       // a drop cap runs straight into its word
-      else if (/[-‐]$/.test(text) && /^[a-z]/.test(t)) { text = text.replace(/[-‐]$/, ''); words[words.length - 1].join = true; }
+      else if (prevHy && /^[a-z]/.test(t)) words[words.length - 1].join = true;   // soft hyphen: one word over two lines
+      else if (/[-‐]$/.test(text) && /^[a-z]/.test(t)) {
+        // "her-/bivores" is one word; "carbon-/based" is a compound that keeps its hyphen
+        const left = (/([a-z]+)[-‐]$/i.exec(text) || ['', ''])[1].toLowerCase(), right = (/^[a-z]+/.exec(t) || [''])[0];
+        if (left.length > 2 && right.length > 2 && ((COMMON.has(left) && COMMON.has(right)))) words[words.length - 1].glue = true;
+        else { text = text.replace(/[-‐]$/, ''); words[words.length - 1].join = true; }
+      }
       else if (!/[—\/]$/.test(text)) text += ' ';
     }
-    drop = /^[A-Z]$/.test(t);
+    drop = /^[A-Z]$/.test(t); prevHy = !!l.hy;
     const base = text.length;
     const re = /\S+/g; let m;
     while ((m = re.exec(t))) words.push({ line: l, a: m.index, b: m.index + m[0].length, g: base + m.index, s: m[0] });
@@ -199,7 +265,9 @@ function cutSentences(lines, final) {
   const out = [];
   for (const [a, b] of sents) {
     const ws = words.filter(w => w.g >= a && w.g < b);
-    if (ws.length) for (const piece of splitLong(ws)) out.push(piece);
+    if (!ws.length) continue;
+    const ps = splitLong(ws);
+    ps.forEach((piece, j) => { piece.flows = j < ps.length - 1; piece.cont = j > 0; out.push(piece); });
   }
   return { sentences: out, tail, cutAt };
 }
@@ -209,33 +277,39 @@ function splitLong(ws, limit = 280, hard) {
   if (len <= limit || ws.length < 12) return [ws];
   let best = -1, bd = 1e9;
   for (let i = 4; i < ws.length - 4; i++) if (/[;:,—–)]$/.test(ws[i].s)) { const d = Math.abs(i - ws.length / 2); if (d < bd) { bd = d; best = i + 1; } }
-  if (best < 0 && hard) best = Math.round(ws.length / 2);   // no breath to cut at: cut in the middle
+  // no breath to cut at: only a sentence too long for the voice (it stops after ~500 sounds) is cut in the middle
+  if (best < 0 && len > 400) best = Math.round(ws.length / 2);
   if (best < 0) return [ws];
   return [...splitLong(ws.slice(0, best), limit, hard), ...splitLong(ws.slice(best), limit, hard)];
 }
 // How fast this computer makes speech, learnt as it goes: ms of work per character, and how long a worker takes to start.
 // About 65 ms a character is real time. On a slow machine sentences are voiced in shorter phrases so the voice never waits.
-const pace = { mpc: 0, start: 4000 };
-function phraseLimit() { const r = pace.mpc / 65; return !pace.mpc || r < 0.35 ? 280 : r < 0.6 ? 170 : 100; }
+const pace = { mpc: Math.max(0, +store.get('mag.ttsPace') || 0), start: 4000 };   // remembered between visits
+function phraseLimit() { const r = pace.mpc / 65; return !pace.mpc || r < 0.5 ? 280 : 170; }
 function fitToSpeed(i) {
   const it = S.list[i]; if (!it || it.art || it.job || it.res) return;
   const lim = phraseLimit(); if (it.text.length <= lim) return;
-  const parts = splitLong(it.words, lim, lim < 280);
-  if (parts.length > 1) S.list.splice(i, 1, ...parts.map(ws => like(it, sentenceOf(ws))));
+  const parts = splitLong(it.words, lim);
+  if (parts.length > 1) S.list.splice(i, 1, ...pieces(it, parts));
 }
 // a piece cut from an item keeps what it belongs to (a caption keeps its picture)
 function like(src, it) { if (src && src.figStop) it.figStop = src.figStop; return it; }
+// the pieces of one sentence: all but the last flow on into the next (the voice only breathes between them)
+function pieces(src, parts) {
+  return parts.map((ws, j) => { ws.cont = j > 0 || !!src.cont; const it = like(src, sentenceOf(ws)); it.flows = j < parts.length - 1 || !!src.flows; it.cont = j > 0 || !!src.cont; return it; });
+}
 function sentenceOf(ws) {
   let text = '';
-  ws.forEach((w, i) => { text += w.join ? w.s.replace(/[-‐]$/, '') : w.s; if (i < ws.length - 1 && !w.join) text += ' '; });
+  ws.forEach((w, i) => { text += w.join ? w.s.replace(/[-‐]$/, '') : w.s; if (i < ws.length - 1 && !w.join && !w.glue) text += ' '; });
   const lines = []; for (const w of ws) if (!lines.includes(w.line)) lines.push(w.line);
-  return { text: speakable(text), words: ws.map(w => ({ ...w, wt: sayWeight(w.s), pause: w.join ? 0 : PAUSE(w.s) })), lines, k: lines[lines.length - 1].k, k0: lines[0].k };
+  return { text: speakable(text, ws.cont), words: ws.map(w => ({ ...w, wt: sayWeight(w.s), pause: w.join || w.glue ? 0 : PAUSE(w.s) })), lines, k: lines[lines.length - 1].k, k0: lines[0].k, flows: !!ws.flows, cont: !!ws.cont };
 }
-function speakable(t) {
+function speakable(t, cont) {
   t = t.replace(/\b([A-Za-z])([a-z]+[A-Z][A-Za-z]*)\b/g, (w, a, b) => a + b.toLowerCase())   // small caps that came out as "ReseaRcheRs"
     .replace(/\b[A-Z][A-Z'’]+(?:[\s,]+[A-Z][A-Z'’]*){2,}\b/g, w => w.toLowerCase());   // CAPITAL LEAD-INS, said normally
-  return t.replace(/(\d)\s*[–-]\s*(\d)/g, '$1 to $2').replace(/\s*[—–]\s*/g, ', ').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+  t = t.replace(/(\d)\s*[–-]\s*(\d)/g, '$1 to $2').replace(/\s*[—–]\s*/g, ', ').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
     .replace(/\s+([,.;:!?])/g, '$1').replace(/,\s*,/g, ',').replace(/^[,\s]+/, '').replace(/\s+/g, ' ').trim();
+  return cont ? t : t.replace(/^[a-z]/, c => c.toUpperCase());   // a lead-in in small capitals still starts a sentence
 }
 
 // ---------- when each word is spoken: from the audio itself ----------
@@ -351,20 +425,46 @@ function addFigures(k, from) {
 async function ensureAhead() {
   // S.gen changes only when the playlist is thrown away (a jump), not on a skip or a voice change
   const gen = S.gen;
-  while (S.on && S.list.length - S.idx < AHEAD + 1 && S.built < R.LAST && !S.building) {
+  // made ahead: enough sentences to cover the next ~40 seconds of listening (at least AHEAD), so a slower computer
+  // builds up a lead while the voice speaks, and a long sentence is started well before it is needed
+  const secs = it => it.art ? 2 : it.text.length * 0.065 / opts.speed;
+  const ahead = () => { let t = 0, n = 0; for (let i = S.idx; i < S.list.length; i++) { t += secs(S.list[i]); n++; if (t >= 40 && n >= AHEAD) return n; } return S.list.length - S.idx < AHEAD + 1 || t < 40 ? -1 : S.list.length - S.idx; };
+  while (S.on && ahead() < 0 && S.built < R.LAST && !S.building) {
     S.building = true;
     try { await buildFrom(S.built + 1); } finally { if (gen === S.gen) S.building = false; }
     if (gen !== S.gen) return;      // a jump started a new playlist meanwhile: leave it alone
   }
-  for (let i = S.idx; i < Math.min(S.list.length, S.idx + AHEAD); i++) {   // a few sentences made ahead of the voice
+  const n = Math.max(AHEAD, Math.min(14, ahead() < 0 ? S.list.length - S.idx : ahead()));
+  for (let i = S.idx; i < Math.min(S.list.length, S.idx + n); i++) {
     fitToSpeed(i);
     const it = S.list[i]; if (it.art || it.job) continue;
     it.job = synth(it.text);
   }
 }
+// the unfinished sentence at the end of spread k-1, cut where it begins (as buildFrom keeps it)
+async function tailBefore(k) {
+  if (k <= 0) return [];
+  const lines = await spreadLines(k - 1); if (!lines.length) return [];
+  const r = cutSentences(lines, false), t = r.tail.slice();
+  if (r.cutAt && t.length && r.cutAt.a > 0) { const l0 = t[0]; t[0] = { ...l0, text: l0.text.slice(r.cutAt.a), cut: r.cutAt.a + (l0.cut || 0), full: l0.full || l0 }; }
+  return t;
+}
+// Keep the voice's own quiet at the start and end short and even: a sentence ends with a short rest,
+// a phrase that runs on into the next piece only with a breath, so the two sound like one sentence.
+function trim(pcm, sr, lead, tail) {
+  const hop = Math.round(sr * 0.005), n = Math.floor(pcm.length / hop);
+  const lvl = i => { let m = 0; for (let j = i * hop, e = j + hop; j < e; j++) m = Math.max(m, Math.abs(pcm[j])); return m; };
+  let a = 0; while (a < n && lvl(a) < 0.012) a++;
+  let b = n - 1; while (b > a && lvl(b) < 0.012) b--;
+  if (b <= a) return pcm;
+  const s0 = Math.max(0, a * hop - Math.round(lead * sr)), s1 = Math.min(pcm.length, (b + 1) * hop + Math.round(tail * sr));
+  const out = pcm.slice(s0, s1), f = Math.min(out.length >> 1, Math.round(sr * 0.006));
+  for (let i = 0; i < f; i++) { out[i] *= i / f; out[out.length - 1 - i] *= i / f; }   // no clicks at the cuts
+  return out;
+}
 function resetList() {
   S.epoch++; S.gen++; cancelAll(); stopSource();
-  S.list = []; S.idx = 0; S.tail = []; S.built = -1; S.building = false; S.seeking = false; S.cur = null;
+  S.list = []; S.idx = 0; S.tail = []; S.built = -1; S.endAt = 0; S.building = false; S.seeking = false; S.cur = null;
 }
 function partOf(l, st) { const cy = (l.box[1] + l.box[3]) / 2, h = (st.r[3] - st.r[1]) / st.parts; return Math.max(0, Math.min(st.parts - 1, Math.floor((cy - st.r[1]) / h))); }
 function stopIndexFor(l, stops = guide.stops) {
@@ -381,6 +481,8 @@ async function seekTo(k, stop, at) {
   S.building = true; S.seeking = true;
   let i = -1;
   try {
+  // a page that opens in the middle of a sentence: start at its first whole sentence, not mid-phrase
+  S.tail = await tailBefore(k); if (gen !== S.gen) return;
   await buildFrom(k); if (gen !== S.gen) return;
   const atLine = l => at && l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004;
   const inStop = l => stop && stop.kind === 'col' && l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
@@ -416,14 +518,15 @@ async function seekTo(k, stop, at) {
 // the first thing said after a jump is kept short, so the voice starts almost at once
 function quickStart(i = 0, rest) {
   const it = S.list[i]; if (!it || it.art) return;
-  const ws = rest || it.words;
-  if (ws.length < 9) { if (rest) S.list.splice(i, 1, like(it, sentenceOf(ws))); return; }
-  // cut at the first breath (comma, dash) within the first few words; failing that, after ~6 words
-  let cut = -1;
-  for (let j = 2; j < Math.min(ws.length - 3, 11); j++) if (ws[j].pause) { cut = j + 1; break; }
-  if (cut < 0 && ws.length > 14) cut = 6;
-  if (cut < 0) { if (rest) S.list.splice(i, 1, like(it, sentenceOf(ws))); return; }
-  S.list.splice(i, 1, like(it, sentenceOf(ws.slice(0, cut))), like(it, sentenceOf(ws.slice(cut))));
+  const ws = rest || it.words, parts = splitStart(ws);
+  const src = rest && rest[0] !== it.words[0] ? { ...it, cont: true } : it;   // carrying on mid-sentence
+  if (parts.length > 1 || rest) S.list.splice(i, 1, ...pieces(src, parts));
+}
+// the first words come sooner when they are voiced on their own, but only up to a natural breath (a comma,
+// a dash): never in the middle of a phrase
+function splitStart(ws) {
+  if (ws.length >= 9) for (let j = 2; j < Math.min(ws.length - 4, 12); j++) if (ws[j].pause) return [ws.slice(0, j + 1), ws.slice(j + 1)];
+  return [ws];
 }
 function stopSource() { if (S.src) { S.src.onended = null; try { S.src.stop(); } catch (e) {} S.src = null; } }
 async function playNext() {
@@ -437,21 +540,38 @@ async function playNext() {
     setTimeout(() => { if (ep === S.epoch) playNext(); }, 200); return;
   }
   if (it.art) {            // a picture, or a spread of pictures: show it, let it be seen, move on
-    S.cur = it; status(it.fig ? 'Looking at the picture…' : 'A spread of pictures…');
+    S.cur = it; ring(''); status(it.fig ? 'Looking at the picture' : 'A spread of pictures', { ms: it.fig ? it.hold * 1000 : 2600 });
     setTimeout(() => { if (ep !== S.epoch || !S.playing || S.cur !== it) return; S.idx++; S.cur = null; playNext(); }, it.fig ? it.hold * 1000 : 2600);
     return;
   }
   if (it.res && (it.res.voice !== opts.voice || it.res.speed !== opts.speed)) { it.res = null; it.job = null; }   // never another voice
   if (!it.job) { fitToSpeed(S.idx); it = S.list[S.idx]; it.job = synth(it.text, true); }
   if (!it.res) {
-    if (engine === 'ready') status('…');
-    const r = await it.job.p; if (ep !== S.epoch) return;
+    ring('spin');
+    // a wait you can notice gets a word of explanation
+    const slow = setTimeout(() => { if (ep === S.epoch && !S.src && S.playing) status(engine === 'loading' ? loadMsg : S.idx === 0 ? 'Starting…' : 'The voice is catching up…'); }, 1500);
+    const r = await it.job.p; clearTimeout(slow); if (ep !== S.epoch) return;
     if (r && (r.voice !== opts.voice || r.speed !== opts.speed)) { it.job = null; playNext(); return; }
-    if (r) { it.res = r; it.times = align(it, r.pcm, r.sr); }
+    if (r) { it.res = { ...r, pcm: trim(r.pcm, r.sr, it.cont ? 0.012 : 0.04, it.flows ? 0.09 : 0.32) }; it.times = align(it, it.res.pcm, it.res.sr); }
     else it.job = null;
   }
   if (!S.playing || ep !== S.epoch || S.src) return;
   if (!it.res) { if (engine === 'error') return; S.idx++; playNext(); return; }   // could not be voiced: skip it
+  // a phrase that runs on into the next piece starts only when that piece will be ready as it ends:
+  // a pause inside a sentence sounds like the voice broke off (a pause between sentences is natural)
+  if (it.flows && !it.flowWaited) {
+    const nx = S.list[S.idx + 1];
+    if (nx && nx.cont && nx.job && !nx.job.done && engine === 'ready') {
+      const sl = pool.find(x => x.busy === nx.job.id), dur = it.res.pcm.length / it.res.sr;
+      const eta = sl ? (sl.busyAt + sl.busyLen * (pace.mpc || 100) - performance.now()) / 1000 : 1e9;
+      it.flowSince = it.flowSince || performance.now();
+      if (eta > dur - 0.2 && performance.now() - it.flowSince < 25000) {
+        ring('spin'); if (performance.now() - it.flowSince > 1500) status(S.endAt ? 'The voice is catching up…' : 'Starting…');
+        setTimeout(() => { if (ep === S.epoch && S.playing && !S.src) playNext(); }, 150); return;
+      }
+    }
+    it.flowWaited = true;
+  }
   const c = audio();
   const buf = c.createBuffer(1, it.res.pcm.length, it.res.sr); buf.copyToChannel(it.res.pcm, 0);
   const src = c.createBufferSource(); src.buffer = buf; src.connect(out());
@@ -460,16 +580,16 @@ async function playNext() {
   const lag = sink ? 0.03 : 0;                       // the media element adds a little delay
   S.src = src; S.cur = it; S.t0 = c.currentTime + 0.05 + lag; S.dur = buf.duration;
   src.onended = () => {
-    if (S.src !== src) return; S.src = null; S.idx++;
+    if (S.src !== src) return; S.src = null; S.idx++; S.endAt = performance.now();
     // keep the sound of only the last few sentences; going further back makes it again
     for (let i = S.idx - 4; i >= 0 && (S.list[i].res || S.list[i].job); i--) { const o = S.list[i]; o.res = null; o.job = null; o.times = null; }
     playNext();
   };
   src.start(c.currentTime + 0.05);
-  remember(it); status(nowText()); mediaMeta(it);
+  if (DEBUG) console.log('[tts] play', JSON.stringify({ i: S.idx, gap: Math.round(performance.now() - (S.endAt || performance.now())), dur: +buf.duration.toFixed(2), cont: !!it.cont, flows: !!it.flows, text: it.text.slice(0, 70) }));
+  remember(it); status(''); ring(''); mediaMeta(it);
 }
-function nowText() { const v = VOICES.find(v => v[0] === opts.voice); return `${v ? v[1] : ''} is reading`; }
-function finish() { S.playing = false; setPlayIcon(false); status('That was the last page.'); clearMarks(); }
+function finish() { S.playing = false; setPlayIcon(false); status('That was the last page.', { ms: 4000 }); ring(''); clearMarks(); }
 // where you were, so listening picks up there next time
 function remember(it) { const l = it.lines[0]; store.set('mag.listen.' + MAG.id, JSON.stringify({ k: l.k, page: l.page, y: +l.box[1].toFixed(4) })); }
 
@@ -578,10 +698,36 @@ function drawMarks() {
   if (key !== lastKey) { lastKey = key; R.setHighlight({ bands: bandsW, word: wr ? wordNow : null, a: hlA, wa: hlA }); }
   hlOn = true;
 }
+// Ready before you ask: once you settle on a spread, the voice quietly makes the first words of it (and of the
+// column guided reading is on), so pressing Listen starts speaking straight away.
+let warmK = -1, warmSince = 0, warmDone = '';
+function prewarm(now) {
+  if (S.on || engine !== 'ready' || !MAG.text || R.busy()) return;
+  const k = R.settledSpread(), st = guide.on && guide.spread === k ? guide.stops[guide.idx] : null;
+  const key = k + ':' + (st ? guide.idx : '');
+  if (key !== warmK) { warmK = key; warmSince = now; return; }
+  if (now - warmSince < 1500 || warmDone === key) return;
+  warmDone = key;
+  (async () => {
+    const lines = await spreadLines(k); if (!lines.length) return;
+    const r = cutSentences([...await tailBefore(k), ...lines], false);
+    const starts = r.sentences.filter(ws => ws[0].line.k === k);
+    const want = [starts[0]];
+    // where you stopped last time on this spread, which is where Listen picks up
+    let at = null; try { at = JSON.parse(store.get('mag.listen.' + MAG.id) || 'null'); } catch (e) {}
+    if (at && at.k === k && !guide.on) want.unshift(r.sentences.find(ws => ws.some(w => w.line.page === at.page && Math.abs(w.line.box[1] - at.y) < 0.004)));
+    if (st && st.kind === 'col') want.push(starts.find(ws => ws[0].line.side === st.side && ws[0].line.ri === st.ri));
+    // the first words of each place, then the rest of the first place's opening sentences, so the voice has a lead
+    const ok = want.filter(Boolean), first = ok[0], fi = r.sentences.indexOf(first);
+    for (const ws of new Set(ok)) synth(sentenceOf(splitStart(ws)[0]).text);
+    if (first) { const sp = splitStart(first); if (sp[1]) synth(sentenceOf(Object.assign(sp[1], { cont: true })).text); }
+    for (const ws of r.sentences.slice(fi + 1, fi + 3)) synth(sentenceOf(ws).text);
+  })();
+}
 function tick() {
+  prewarm(performance.now());
   if (S.on) {
     watchUser(); follow(); drawMarks();
-    if (S.src && S.dur) bar(Math.max(0, Math.min(1, nowT() / S.dur)));
   }
   requestAnimationFrame(tick);
 }
@@ -589,32 +735,65 @@ requestAnimationFrame(tick);
 
 // ---------- controls ----------
 const barEl = $('listenBar');
-function status(t) { $('laStatus').textContent = t; }
-function bar(f) { $('laProg').style.width = (f * 100) + '%'; }
+// a small note floats above the toolbar only when there is something to say (the voice downloading, a picture)
+let hintT = 0, loadMsg = '', loadRing = null;
+function status(t, o = {}) {
+  const el = $('laHint'); clearTimeout(hintT);
+  if (t) $('laStatus').textContent = t;
+  el.classList.toggle('show', !!t && (S.on || !!o.force));
+  if (t && o.ms) hintT = setTimeout(() => el.classList.remove('show'), o.ms);
+}
+// the ring round the play button: '' none, 'spin' working on it, 'prog' downloading (f = 0..1)
+function ring(mode, f) { barEl.dataset.ring = mode || ''; if (mode === 'prog') barEl.style.setProperty('--ring', String(Math.round(f * 1000) / 10)); }
+// in the voice menu: what the voice runs on and how fast this computer makes it
+function info() {
+  const el = $('laInfo'); if (!el) return;
+  if (engine !== 'ready') { el.textContent = ''; return; }
+  const where = S.device === 'webgpu' ? 'the graphics card' : 'the processor';
+  const x = pace.mpc ? (65 / pace.mpc) : 0;
+  el.innerHTML = '';
+  el.append(`Runs on ${where}` + (x ? ` · ${x >= 10 ? Math.round(x) : x.toFixed(1)}× faster than speech` : ''));
+  // where there is a graphics card, it can be tried (or left) by hand
+  if ('gpu' in navigator && !MOBILE) {
+    const b = document.createElement('button'); b.className = 'laswitch';
+    b.textContent = S.device === 'webgpu' ? 'Use the processor' : 'Try the graphics card';
+    b.onclick = e => { e.stopPropagation(); switchDevice(S.device === 'webgpu' ? 'wasm' : 'webgpu'); };
+    el.append(b);
+  }
+}
+function switchDevice(d) {
+  store.set('mag.ttsDevice', d); WANT_DEVICE = d;
+  for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0; engine = 'off';
+  for (const r of waiting.values()) r(null); waiting.clear();
+  memo.clear(); pace.mpc = 0;
+  info(); startEngine(); restartHere();
+}
 function setPlayIcon(playing) {
   barEl.classList.toggle('playing', playing);
   $('laPlay').setAttribute('aria-label', playing ? 'Pause (Space)' : 'Play (Space)');
   $('bListen').setAttribute('aria-pressed', String(S.on));
   if ('mediaSession' in navigator) try { navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
 }
+let warned = false;
 function open() {
+  // the voice has crashed this browser more than once: say so first; pressing Listen again still tries
+  if (CRASHES >= 2 && !warned && engine === 'off') { warned = true; flashNote('Last time the voice needed more memory than this browser allows. Press Listen again to try anyway.'); return; }
   if (!MAG.text) { flashNote('There is no text in this one for the voice to read.'); return; }
-  S.on = true; barEl.hidden = false; document.body.classList.add('listening'); store.set('mag.ttsUsed', '1');
-  requestAnimationFrame(() => barEl.classList.add('show'));
+  S.on = true; document.body.classList.add('listening'); store.set('mag.ttsUsed', '1');
   startEngine();
+  if (engine === 'loading') { status(loadMsg); ring(loadRing != null ? 'prog' : 'spin', loadRing); }
   let at = null; try { at = JSON.parse(store.get('mag.listen.' + MAG.id) || 'null'); } catch (e) {}
   play(at && at.k === R.targetSpread() && !guide.on ? at : null);
 }
 function close() {
   S.on = false; S.playing = false; resetList(); clearMarks();
   if (mediaEl) mediaEl.pause();
-  barEl.classList.remove('show'); document.body.classList.remove('listening'); setPlayIcon(false);
-  setTimeout(() => { if (!S.on) barEl.hidden = true; }, 300);
+  document.body.classList.remove('listening'); setPlayIcon(false); setMenu(false); status(''); ring('');
 }
 function play(at) {
   audio().resume();
   S.playing = true; setPlayIcon(true);
-  if (S.src) { status(nowText()); return; }
+  if (S.src) { status(''); return; }
   // where to start: the sentence you paused on, the spot you left last time, the column you're on, or the top of the spread
   const k = R.targetSpread(), it = S.list[S.idx];
   if (it && !it.art && it.k0 <= k && it.k >= k) {
@@ -634,7 +813,7 @@ function pause(msg) {
   S.playing = false; setPlayIcon(false);
   stopSource();            // the paused sentence starts over on play; the ones made ahead are kept
   if (mediaEl) mediaEl.pause();
-  status(msg || 'Paused'); clearMarks();
+  status(msg || '', { ms: 3000 }); ring(''); clearMarks();
 }
 function toggle() { if (!S.on) open(); else if (S.playing) pause(); else play(); }
 function skip(dir) {
@@ -656,9 +835,9 @@ function restartHere() {             // voice or speed changed: carry on from th
   S.back = true;                     // the words may begin on the spread before: let the page turn back
   for (const x of S.list) { x.job = null; x.res = null; x.times = null; }
   if (it && !it.art && S.list[S.idx] === it) quickStart(S.idx, it.words.slice(Math.max(0, wi)));
-  if (S.playing) { status('…'); playNext(); }
+  if (S.playing) { ring('spin'); playNext(); }
 }
-function flashNote(t) { status(t); barEl.hidden = false; barEl.classList.add('show'); setTimeout(() => { if (!S.on) { barEl.classList.remove('show'); setTimeout(() => barEl.hidden = true, 300); } }, 2600); }
+function flashNote(t) { status(t, { ms: 2800, force: true }); }
 function mediaMeta(it) {
   if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
   const p = it.lines[0].page;
@@ -673,12 +852,11 @@ if ('mediaSession' in navigator) {
 
 $('bListen').onclick = () => { if (!S.on) open(); else close(); };
 // get the voice ready before it is asked for: on pointing at Listen, and soon after opening for people who listen
-$('bListen').addEventListener('pointerenter', () => { if (MAG.text) startEngine(); });
-if (store.get('mag.ttsUsed') && MAG.text) (window.requestIdleCallback || setTimeout)(() => startEngine(), { timeout: 4000 });
+$('bListen').addEventListener('pointerenter', e => { if (MAG.text && e.pointerType === 'mouse') startEngine(); });
+if (store.get('mag.ttsUsed') && MAG.text && !CRASHED && !MOBILE) (window.requestIdleCallback || setTimeout)(() => startEngine(), { timeout: 4000 });
 $('laPlay').onclick = () => { if (S.playing) pause(); else play(); };
 $('laBack').onclick = () => skip(-1);
 $('laFwd').onclick = () => skip(1);
-$('laClose').onclick = close;
 const sp = $('laSpeed'); sp.value = opts.speed;
 const showSpeed = v => { $('laSpeedV').textContent = (+v).toFixed(2).replace(/0$/, '') + '×'; };
 showSpeed(opts.speed);
@@ -688,7 +866,10 @@ const menu = $('laVoices'), vlist = $('laVoiceList'), vbtn = $('laVoiceBtn');
 vlist.innerHTML = VOICES.map(v => `<button role="menuitemradio" data-v="${v[0]}" aria-checked="${v[0] === opts.voice}"><b>${v[1]}</b><small>${v[2]}</small></button>`).join('');
 const setVoiceName = () => { const v = VOICES.find(v => v[0] === opts.voice); $('laVoiceName').textContent = v[1]; };
 setVoiceName();
-const setMenu = o => { menu.hidden = !o; vbtn.setAttribute('aria-expanded', String(o)); };
+const setMenu = o => {
+  if (o) { info(); const b = vbtn.getBoundingClientRect(), f = $('bottom').getBoundingClientRect(); menu.style.left = Math.round(b.left + b.width / 2 - f.left) + 'px'; }
+  menu.hidden = !o; vbtn.setAttribute('aria-expanded', String(o));
+};
 vbtn.onclick = e => { e.stopPropagation(); setMenu(menu.hidden); };
 // picking a voice keeps the menu open, so voices can be tried one after another
 vlist.onclick = e => {
@@ -697,7 +878,7 @@ vlist.onclick = e => {
   for (const x of vlist.children) x.setAttribute('aria-checked', String(x.dataset.v === opts.voice));
   restartHere();
 };
-addEventListener('click', e => { if (!menu.hidden && !e.target.closest('.lavoice')) setMenu(false); });
+addEventListener('click', e => { if (!menu.hidden && !e.target.closest('#laVoices,#laVoiceBtn')) setMenu(false); });
 // while listening, keys work like a player: Space pauses, ← → a sentence, ↑ ↓ a column, Esc stops
 addEventListener('keydown', e => {
   if (!S.on || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -718,5 +899,18 @@ addEventListener('keydown', e => {
 }, true);
 addEventListener('resize', () => { if (S.on) S.expect = guide.on ? { k: guide.spread, idx: guide.idx } : null; });
 
+// test hook (?ttsdebug): voice every sentence of spreads k0..k1 and hand back text + sound, to check the voice by ear or by machine
+if (DEBUG) {
+  let dumpItems = [];
+  window.READ_DUMP = async (k0, k1, lim) => {
+    resetList(); S.built = k0 - 1;
+    for (let k = k0; k <= k1; k++) await buildFrom(k);
+    dumpItems = S.list.filter(x => !x.art);
+    if (lim) dumpItems = dumpItems.flatMap(it => pieces(it, splitLong(it.words, lim)));
+    return dumpItems.map(it => it.text);
+  };
+  window.READ_SAY = async i => { const r = await synth(dumpItems[i].text).p; return r ? { voice: r.voice, sr: r.sr, ms: r.ms, pcm: b64(r.pcm) } : null; };
+  const b64 = f => { const u = new Uint8Array(f.buffer, f.byteOffset, f.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+}
 window.READ = { list: () => S.list.map(x => x.fig ? '[PICTURE ' + x.hold + 's]' : x.figStop ? '[CAPTION] ' + x.text.slice(0, 50) : x.art ? '[ART]' : x.text.slice(0, 50)), stream: () => (audio(), sink && sink.stream), readyAhead: () => S.list.slice(S.idx).filter(x => x.res).length, toggle, open, close, play, pause, skip, state: () => { const wi = currentWord(); return { on: S.on, playing: S.playing, engine, device: S.device, idx: S.idx, n: S.list.length, text: S.cur && S.cur.text, word: S.cur && S.cur.words && wi >= 0 ? S.cur.words[wi].s : null, voice: S.cur && S.cur.res && S.cur.res.voice, ms: S.cur && S.cur.res && S.cur.res.ms, spread: R.targetSpread(), guide: guide.idx }; } };
 }

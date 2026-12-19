@@ -335,28 +335,38 @@ body.night .linkpeek canvas{filter:brightness(.82) sepia(.25)}
 .laddlinks{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .laddlinks .lbtn{flex:1 1 auto;white-space:nowrap;font-size:12.5px;padding:6px 10px}
 .lcard.add .lconfirm{position:static;aspect-ratio:auto;margin-top:10px}
-/* read aloud: a quiet player above the toolbar, a soft wash on the sentence, a glowing word */
-/* read aloud: the bottom toolbar turns into the player while listening */
-#bottom .bar{transition:opacity .28s,transform .28s}
-#bottom .listenbar{position:absolute;bottom:0;left:50%;transform:translate(-50%,10px);opacity:0;pointer-events:none;gap:2px;padding:5px 8px;white-space:nowrap}
-#bottom .listenbar.show{opacity:1;transform:translate(-50%,0);pointer-events:auto}
-body.listening #bottom .bar:not(.listenbar){opacity:0;transform:translateY(10px);pointer-events:none}
+/* read aloud: the toolbar itself changes shape. Listening folds away the buttons it doesn't need and opens
+   a small player (back, play, forward, voice) beside Listen; leaving puts the toolbar back as it was. */
+#bottom{--fold:.42s cubic-bezier(.32,.72,.24,1)}
+.bar>:is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:180px;transition:max-width var(--fold),min-width var(--fold),opacity .22s,margin var(--fold),padding var(--fold)}
+body.listening .bar>:is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:0;min-width:0;opacity:0;margin-inline:0;padding-inline:0;overflow:hidden;pointer-events:none}
+.lagroup{display:flex;align-items:center;gap:2px;max-width:0;opacity:0;overflow:hidden;transition:max-width var(--fold),opacity .25s .05s}
+body.listening .lagroup{max-width:330px;opacity:1}
+body:not(.listening) .lagroup{pointer-events:none}
 body.listening .strip{opacity:0;transform:translateY(12px);pointer-events:none;height:0;padding-block:0}
-.listenbar #laPlay{width:40px;height:40px;border-radius:50%;background:var(--accent);color:var(--bg);opacity:1;justify-content:center;padding:0;margin:0 2px}
-.listenbar #laPlay svg{width:18px;height:18px;fill:currentColor;stroke:currentColor}
-.listenbar #laPlay .pz{fill:none;stroke-width:2.6}
-.listenbar .py{display:inline}.listenbar .pz{display:none}
-.listenbar.playing .py{display:none}.listenbar.playing .pz{display:inline}
-.lainfo{display:flex;flex-direction:column;gap:5px;width:230px;padding:0 10px}
-#laStatus{font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.labar{height:3px;border-radius:2px;background:rgba(27,27,31,.12);overflow:hidden}
-.labar i{display:block;height:100%;width:0;background:var(--accent)}
-.lavoice{position:relative}
-#laVoiceBtn{gap:6px}
+.tool.listen[aria-pressed=true]{opacity:1;background:var(--hover)}
+#laPlay{position:relative;width:38px;height:38px;min-width:38px;border-radius:50%;background:var(--accent);color:var(--bg);opacity:1;justify-content:center;padding:0;margin:0 3px}
+#laPlay:hover{background:var(--accent);filter:brightness(1.08)}
+#laPlay .pp{width:18px;height:18px;fill:currentColor;stroke:currentColor}
+#laPlay .pz{fill:none;stroke-width:2.6}
+.lagroup .py{display:inline}.lagroup .pz{display:none}
+.lagroup.playing .py{display:none}.lagroup.playing .pz{display:inline}
+/* the ring: spins while the voice is working, fills while it downloads */
+#laPlay .ring{position:absolute;inset:-4px;width:46px;height:46px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;opacity:0;transform:rotate(-90deg);transition:opacity .25s}
+#laPlay .ring circle{stroke-dasharray:100;stroke-dashoffset:100}
+.lagroup[data-ring=spin] #laPlay .ring{opacity:.9;animation:laspin 1.1s linear infinite}
+.lagroup[data-ring=spin] #laPlay .ring circle{stroke-dashoffset:72}
+.lagroup[data-ring=prog] #laPlay .ring{opacity:1}
+.lagroup[data-ring=prog] #laPlay .ring circle{stroke-dashoffset:calc(100 - var(--ring,0));transition:stroke-dashoffset .3s}
+@keyframes laspin{to{transform:rotate(270deg)}}
+#laVoiceBtn{gap:6px;padding:0 10px 0 8px}
 #laVoiceBtn span{font-weight:600}
 #laVoiceBtn small{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
-#laVoiceBtn svg{width:14px;height:14px}
-.lamenu{position:absolute;bottom:calc(100% + 12px);right:0;width:236px;padding:6px;border-radius:14px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 12px 32px rgba(27,27,31,.16);display:grid;gap:4px}
+/* the note above the toolbar, only while there is something to say */
+.lahint{position:absolute;bottom:calc(100% + 10px);left:50%;transform:translate(-50%,6px);padding:7px 13px;border-radius:999px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 6px 20px rgba(27,27,31,.10);font-size:12.5px;color:var(--ink);white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s}
+.lahint.show{opacity:1;transform:translate(-50%,0)}
+#bottom:has(.strip:not([hidden])) .lahint{bottom:calc(100% + 10px)}
+.lamenu{position:absolute;bottom:calc(100% + 12px);transform:translateX(-50%);width:236px;padding:6px;border-radius:14px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 12px 32px rgba(27,27,31,.16);display:grid;gap:4px;z-index:2}
 .lavlist{display:grid;gap:1px}
 .lavlist button{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border:0;background:none;padding:7px 10px;border-radius:8px;cursor:pointer;text-align:left;font:inherit;font-size:13.5px;color:var(--ink)}
 .lavlist button small{color:var(--mute);font-size:12px}
@@ -365,6 +375,8 @@ body.listening .strip{opacity:0;transform:translateY(12px);pointer-events:none;h
 .lavlist button[aria-checked=true] b::before{content:"✓ ";font-weight:700}
 .laspeed{display:flex;align-items:center;gap:10px;padding:8px 10px 6px;border-top:1px solid var(--line);font-size:12.5px;color:var(--mute)}
 .laspeed input{flex:1;accent-color:var(--accent)}
-.tool.listen[aria-pressed=true]{opacity:1;background:var(--hover)}
+.lainfo{padding:2px 10px 4px;font-size:11.5px;color:var(--mute)}
+.lainfo:empty{display:none}
 body.listening .readhint{opacity:0!important}
-@media (max-width:760px){.lainfo{width:120px}}
+.lainfo{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline}
+.laswitch{border:0;background:none;padding:0;font:inherit;font-size:11.5px;color:var(--ink);text-decoration:underline;text-underline-offset:2px;cursor:pointer}

@@ -11,7 +11,18 @@ const queue = []; let busy = false;
 
 async function pickDevice(want) {
   if (want === 'wasm') return 'wasm';
-  try { if (self.navigator.gpu) { const a = await self.navigator.gpu.requestAdapter(); if (a) return 'webgpu'; } } catch (e) {}
+  // The graphics-card voice is only trusted on a real graphics card. On built-in laptop graphics (Intel) and
+  // software adapters it can come out garbled on some sentences, so those use the processor unless asked.
+  try {
+    if (self.navigator.gpu) {
+      const a = await self.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (a) {
+        const i = a.info || {}, v = String(i.vendor || '').toLowerCase();
+        if (want === 'webgpu') return 'webgpu';
+        if (!a.isFallbackAdapter && !i.isFallbackAdapter && /nvidia|amd|apple/.test(v)) return 'webgpu';
+      }
+    }
+  } catch (e) {}
   return 'wasm';
 }
 function load(want) {
