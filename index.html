@@ -54,6 +54,21 @@
     <button id="bSound" class="tool" aria-label="Page sound (S)" aria-pressed="true" title="Page sound (S)"><svg viewBox="0 0 24 24"><path d="M5 9.5h3l4-3.5v12l-4-3.5H5z"/><path class="on" d="M15.5 9a4 4 0 010 6M17.8 6.8a7 7 0 010 10.4"/><path class="off" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
     <button id="bFull" class="tool" aria-label="Full screen (F)" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
   </div>
+  <div id="listenBar" class="bar listenbar" role="region" aria-label="Read aloud" hidden>
+    <button id="laClose" class="tool" aria-label="Stop listening (Esc)" title="Stop listening (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <span class="sep"></span>
+    <button id="laBack" class="tool" aria-label="Previous sentence (←)" title="Previous sentence (←)"><svg viewBox="0 0 24 24"><path d="M11.5 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
+    <button id="laPlay" class="tool" aria-label="Pause (Space)" title="Play / pause (Space)"><svg viewBox="0 0 24 24"><path class="pz" d="M8 5.5v13M16 5.5v13"/><path class="py" d="M7.5 5.2v13.6L19 12z"/></svg></button>
+    <button id="laFwd" class="tool" aria-label="Next sentence (→)" title="Next sentence (→)"><svg viewBox="0 0 24 24"><path d="M12.5 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
+    <div class="lainfo"><span id="laStatus">Getting the voice ready…</span><span class="labar"><i id="laProg"></i></span></div>
+    <div class="lavoice">
+      <button id="laVoiceBtn" class="tool" aria-haspopup="dialog" aria-expanded="false" title="Voice and speed"><span id="laVoiceName">Heart</span><small id="laSpeedV">1×</small><svg viewBox="0 0 24 24"><path d="M7 14l5-5 5 5"/></svg></button>
+      <div id="laVoices" class="lamenu" role="dialog" aria-label="Voice and speed" hidden>
+        <div id="laVoiceList" class="lavlist" role="menu"></div>
+        <label class="laspeed"><span>Speed</span><input id="laSpeed" type="range" min="0.8" max="1.5" step="0.05" value="1" aria-label="Reading speed"></label>
+      </div>
+    </div>
+  </div>
 </footer>
 
 <aside id="toc" class="panel" aria-label="Contents" hidden>
@@ -71,26 +86,13 @@
 </div>
 
 <div id="hint" class="hint" hidden><span><b>Drag a corner</b> or press <kbd>→</kbd> to turn</span><span>Press <kbd>Space</kbd> or double-click a column to <b>read</b>, <kbd>A</kbd> to <b>listen</b></span><span><b>Guided</b> switch in the toolbar for plain zoom</span></div>
-<div id="listenBar" class="listenbar" role="region" aria-label="Read aloud" hidden>
-  <button id="laBack" class="tool" aria-label="Previous sentence (←)" title="Previous sentence (←)"><svg viewBox="0 0 24 24"><path d="M11.5 7l-5 5 5 5M18 7l-5 5 5 5"/></svg></button>
-  <button id="laPlay" class="tool" aria-label="Pause (Space)"><svg viewBox="0 0 24 24"><path class="pz" d="M8 5.5v13M16 5.5v13"/><path class="py" d="M7.5 5.2v13.6L19 12z"/></svg></button>
-  <button id="laFwd" class="tool" aria-label="Next sentence (→)" title="Next sentence (→)"><svg viewBox="0 0 24 24"><path d="M12.5 7l5 5-5 5M6 7l5 5-5 5"/></svg></button>
-  <div class="lainfo"><span id="laStatus">Getting the voice ready…</span><span class="labar"><i id="laProg"></i></span></div>
-  <div class="lavoice">
-    <button id="laVoiceBtn" class="tool" aria-haspopup="menu" aria-expanded="false"><span id="laVoiceName">Heart</span><svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
-    <div id="laVoices" class="lamenu" role="menu" hidden></div>
-  </div>
-  <label class="laspeed" title="Reading speed"><input id="laSpeed" type="range" min="0.8" max="1.5" step="0.05" value="1" aria-label="Reading speed"><output id="laSpeedV">1.0×</output></label>
-  <button id="laClose" class="tool" aria-label="Stop reading aloud"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-</div>
-<div id="laMarks" class="lamarks" aria-hidden="true"></div>
 <div id="readHint" class="readhint" aria-live="polite"><span class="rpos"></span><span class="rbar"><i></i></span><span class="rkeys"><kbd>Space</kbd> next <kbd>⇧ Space</kbd> back <kbd>Esc</kbd> spread</span></div>
 <button id="backPill" class="backpill" aria-label="Go back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span>Back</span><kbd>⌫</kbd></button>
 <div id="loader"><div class="lcover"></div><div class="lbar"><i></i></div><p>Opening the magazine…</p></div>
 <div id="cursor" hidden></div>
 
 <script>window.MAG_STANDALONE = true;
-if ('serviceWorker' in navigator && location.protocol === 'https:') addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));</script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw\b/.test(location.search))) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));</script>
 <script src="library.js"></script>
 </body>
 </html>

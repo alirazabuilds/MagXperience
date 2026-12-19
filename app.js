@@ -171,6 +171,27 @@ float screenDot(vec2 P, float ang, float cov){        // one halftone separation
   float dt = 1.0 - smoothstep(r - aa, r + aa, d);
   return mix(dt, cov, smoothstep(0.22, 0.55, aa));
 }
+// Read-aloud highlighter, painted into the paper itself: a multiply tint under the ink, so the print stays crisp
+uniform vec4 uHl[10]; uniform int uHlN; uniform float uHlA;   // sentence: world rects (min xy, max xy)
+uniform vec4 uWord; uniform float uWordA;                      // the word being said
+float rbox(vec2 p, vec4 r, float rad){ vec2 c = (r.xy + r.zw) * 0.5, h = (r.zw - r.xy) * 0.5; vec2 q = abs(p - c) - h + rad; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }
+vec2 hlMask(vec2 p){
+  float aa = max(fwidth(p.y), 1e-5) * 1.3;
+  float s = 0.0;
+  for (int i = 0; i < 10; i++) {
+    if (i >= uHlN) break;
+    vec4 r = uHl[i]; float hh = r.w - r.y;
+    float wob = (vnoise(vec2(p.x * 140.0, float(i) * 7.1)) - 0.5) * hh * 0.16;   // a marker's edge wanders a little
+    s = max(s, 1.0 - smoothstep(-aa, aa, rbox(p, r, hh * 0.30) + wob));
+  }
+  float w = uWordA > 0.001 ? (1.0 - smoothstep(-aa, aa, rbox(p, uWord, (uWord.w - uWord.y) * 0.34))) * uWordA : 0.0;
+  return vec2(s * uHlA, w);
+}
+vec3 highlight(vec3 col, vec2 m){
+  col *= mix(vec3(1.0), vec3(1.0, 0.935, 0.70), m.x);
+  col *= mix(vec3(1.0), vec3(1.0, 0.80, 0.34), m.y);
+  return col;
+}
 vec3 samplePage(sampler2D t, vec4 has, vec2 uv){
   if (has.x < 0.5) return PAPER;
   return texture(t, uv, -0.45).rgb;
@@ -184,6 +205,8 @@ void main(){
   float v = clamp(0.5 - vLocal.y / ${PAGE_H.toFixed(6)}, 0.0, 1.0);
   vec2 fuv = front ? vec2(u, v) : vec2(1.0 - u, v);
   vec3 col = (front ? samplePage(uTexA, uHasA, fuv) : samplePage(uTexB, uHasB, fuv)) * WARM;
+  vec2 hm = uHlA + uWordA > 0.001 ? hlMask(vPos.xy) : vec2(0.0);
+  if (hm.x + hm.y > 0.0) col = highlight(col, hm);
   if (uAntique > 0.001) {
     float seed = front ? uSeed.x : uSeed.y;
     vec2 P = fuv * vec2(1.0, ${PAGE_H.toFixed(4)});
@@ -252,6 +275,10 @@ void main(){
     col = mix(col, mix(gal, ant, clamp(uAntique + uMode.x, 0.0, 1.0)), f);
   }
   if (uNight > 0.001) col = mix(col, nightPaper(col), uNight);
+  if (uNight > 0.001 && hm.x + hm.y > 0.0) {      // at night the marker glows softly on the dim paper, the ink stays dark
+    float paper = smoothstep(0.10, 0.30, dot(col, vec3(0.299, 0.587, 0.114)));
+    col += (vec3(0.07, 0.045, 0.0) * hm.x + vec3(0.13, 0.08, 0.0) * hm.y) * paper * uNight;
+  }
   o = vec4(col, 1.0);
 }`;
 
@@ -517,6 +544,18 @@ function evict() {
 const side = new Uint8Array(N_SHEETS);
 const turns = [];  // active turning sheets
 let dirty = true;
+// read-aloud highlight (world rects), drawn by the page shader
+const hl = { on: false, bands: [], word: null, a: 0, wa: 0 }, hlBuf = new Float32Array(40);
+function setHighlightUniforms(prog, on) {
+  const u = prog.u;
+  if (!on) { gl.uniform1f(u.uHlA, 0); gl.uniform1f(u.uWordA, 0); gl.uniform1i(u.uHlN, 0); return; }
+  const n = Math.min(10, hl.bands.length);
+  for (let i = 0; i < n; i++) hlBuf.set(hl.bands[i], i * 4);
+  if (n) gl.uniform4fv(u.uHl, hlBuf);
+  gl.uniform1i(u.uHlN, n); gl.uniform1f(u.uHlA, hl.a);
+  if (hl.word) gl.uniform4f(u.uWord, ...hl.word);
+  gl.uniform1f(u.uWordA, hl.word ? hl.wa : 0);
+}
 
 function settledSpread() { let k = 0; while (k < N_SHEETS && side[k] === 1) k++; return k; }
 function targetSpread() {
@@ -879,13 +918,126 @@ function camFor(z, wx, wy, sx, sy) {   // zoom/pan that puts world (wx,wy) at sc
   const r = worldToNdcRaw(wx, wy);
   return { z, tx: (sx / view.vw * 2 - 1) - z * r.x, ty: (1 - sy / view.vh * 2) - z * r.y };
 }
+// ---------- pictures on a page: photos, drawings, charts ----------
+// Found from the page image itself: textured or drawn areas that are not text. Each one becomes a stop, so
+// guided reading and read-aloud pause on it instead of skipping it. Captions are the small lines next to it.
+const FIGS = {};
+function figsReady(p) { return FIGS[p] && FIGS[p].v; }
+function figsFor(p) {
+  if (!p || p > N_PAGES) return Promise.resolve([]);
+  if (!FIGS[p]) {
+    const f = FIGS[p] = { v: null };
+    f.p = detectFigs(p).catch(() => []).then(v => {
+      f.v = v;
+      // guided reading already on this spread: add the pictures to its stops, staying on the same stop
+      if (v.length && guide.on && pagesOfSpread(guide.spread).includes(p)) {
+        const cur = guide.stops[guide.idx], ns = stopsForSpread(guide.spread);
+        const same = ns.findIndex(st => st.kind === cur.kind && st.side === cur.side && st.ri === cur.ri && st.part === cur.part && st.r === cur.r);
+        guide.stops = ns; if (same >= 0) guide.idx = same;
+      }
+      return v;
+    });
+  }
+  return FIGS[p].p;
+}
+async function detectFigs(p) {
+  const bmp = await MAG.load(2, p);
+  const W = 200, H = Math.round(W * (bmp.height / bmp.width));
+  const cv = new OffscreenCanvas(W, H), cx = cv.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(bmp, 0, 0, W, H); bmp.close && bmp.close();
+  const px = cx.getImageData(0, 0, W, H).data;
+  const lum = new Float32Array(W * H), sat = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) { const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2]; lum[i] = 0.299 * r + 0.587 * g + 0.114 * b; sat[i] = Math.max(r, g, b) - Math.min(r, g, b); }
+  // texture: how much the 3x3 neighbourhood varies; flat paper and flat tint panels score near zero
+  const m = new Uint8Array(W * H);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+    const i = y * W + x;
+    let mn = 255, mx = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const v = lum[i + dy * W + dx]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    if (mx - mn > 26 || (sat[i] > 60 && mx - mn > 8)) m[i] = 1;
+  }
+  // text is not a picture: blank out the text columns and every line of text on the page
+  const boxes = (REGIONS[p] || []).map(r => [r[0] - 0.006, r[1] - 0.004, r[2] + 0.006, r[3] + 0.004]);
+  let lines = [];
+  try { const t = MAG.text ? await MAG.text(p) : null; if (t) lines = t.lines.filter(l => (l.text || '').trim()).map(l => ({ b: [l.x0 / t.W, l.y0 / t.H, l.x1 / t.W, l.y1 / t.H], size: l.size, text: l.text })); } catch (e) {}
+  for (const l of lines) boxes.push([l.b[0] - 0.004, l.b[1] - 0.003, l.b[2] + 0.004, l.b[3] + 0.003]);
+  for (const b of boxes) {
+    const x0 = Math.max(0, Math.floor(b[0] * W)), x1 = Math.min(W - 1, Math.ceil(b[2] * W)), y0 = Math.max(0, Math.floor(b[1] * H)), y1 = Math.min(H - 1, Math.ceil(b[3] * H));
+    for (let y = y0; y <= y1; y++) m.fill(0, y * W + x0, y * W + x1 + 1);
+  }
+  // join nearby marks (a drawing's separate strokes), then find the blobs
+  const R2 = 4, d = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (m[y * W + x]) for (let yy = Math.max(0, y - R2); yy <= Math.min(H - 1, y + R2); yy++) d.fill(1, yy * W + Math.max(0, x - R2), yy * W + Math.min(W - 1, x + R2) + 1);
+  const seen = new Uint8Array(W * H), out = [];
+  for (let s0 = 0; s0 < W * H; s0++) {
+    if (!d[s0] || seen[s0]) continue;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0; const st = [s0]; seen[s0] = 1;
+    while (st.length) {
+      const i = st.pop(), x = i % W, y = (i - x) / W;
+      if (m[i]) n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const j of [i - 1, i + 1, i - W, i + W]) if (j >= 0 && j < W * H && d[j] && !seen[j] && Math.abs((j % W) - x) <= 1) { seen[j] = 1; st.push(j); }
+    }
+    const bw = (x1 - x0 + 1 - 2 * R2) / W, bh = (y1 - y0 + 1 - 2 * R2) / H;
+    if (bw < 0.14 || bh < 0.07 || bw * bh < 0.025) continue;
+    if (n / ((x1 - x0 + 1) * (y1 - y0 + 1)) < 0.05) continue;     // a thin frame or rule, not a picture
+    out.push([Math.max(0, (x0 + R2) / W), Math.max(0, (y0 + R2) / H), Math.min(1, (x1 + 1 - R2) / W), Math.min(1, (y1 + 1 - R2) / H)]);
+  }
+  // merge pictures that overlap or nearly touch
+  for (let again = true; again;) {
+    again = false;
+    for (let i = 0; i < out.length && !again; i++) for (let j = i + 1; j < out.length && !again; j++) {
+      const a = out[i], b = out[j];
+      if (a[0] < b[2] + 0.02 && b[0] < a[2] + 0.02 && a[1] < b[3] + 0.02 && b[1] < a[3] + 0.02) {
+        out[i] = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]; out.splice(j, 1); again = true;
+      }
+    }
+  }
+  if (out.length === 1 && (out[0][2] - out[0][0]) * (out[0][3] - out[0][1]) > 0.8) return [];   // a full-page picture: the page view shows it already
+  // its words: a caption just below (or else just above), and any real text inside it (a sidebar, a labelled
+  // drawing's notes), but not the page's running footer, not the columns, and not a chart's tick labels
+  const inCols = l => (REGIONS[p] || []).some(r => { const cx = (l.b[0] + l.b[2]) / 2, cy = (l.b[1] + l.b[3]) / 2; return cx >= r[0] - 0.01 && cx <= r[2] + 0.01 && cy >= r[1] - 0.006 && cy <= r[3] + 0.006; });
+  const free = lines.filter(l => !inCols(l) && l.b[1] < 0.945 && l.b[3] > 0.04);
+  const sizes = lines.map(l => l.size || 0).sort((a, b) => a - b), med = sizes[sizes.length >> 1] || 0;
+  const wordy = l => l.text.trim().length >= 24 || (med && l.size >= med * 1.4);
+  const block = (ls, from, dir) => { const out = []; let edge = from; for (const l of ls.sort((a, b) => dir * (a.b[1] - b.b[1]))) { const gap = dir > 0 ? l.b[1] - edge : edge - l.b[3]; if (gap > 0.022) break; out.push(l); edge = dir > 0 ? l.b[3] : l.b[1]; } return dir > 0 ? out : out.reverse(); };
+  return out.sort((a, b) => a[1] - b[1] || a[0] - b[0]).map(r => {
+    const across = l => l.b[0] < r[2] - 0.01 && l.b[2] > r[0] + 0.01;
+    const inAll = free.filter(l => across(l) && l.b[1] >= r[1] - 0.005 && l.b[3] <= r[3] + 0.005);
+    // a paragraph (3+ lines starting at the same left edge) is read whole; lone short labels are not
+    const para = l => inAll.filter(o => Math.abs(o.b[0] - l.b[0]) < 0.012).length >= 3;
+    const inside = inAll.filter(l => para(l) || wordy(l))
+      .sort((a, b) => Math.round(a.b[0] * 8) - Math.round(b.b[0] * 8) || a.b[1] - b.b[1]);
+    let cap = block(free.filter(l => across(l) && l.b[1] >= r[3] - 0.01 && l.b[1] < r[3] + 0.06), r[3] - 0.01, 1);
+    if (!cap.length) cap = block(free.filter(l => across(l) && l.b[3] <= r[1] + 0.01 && l.b[3] > r[1] - 0.06), r[1] + 0.01, -1);
+    return { r, cap: [...inside, ...cap].map(l => ({ box: l.b, text: l.text })) };
+  });
+}
+// where a picture goes among the columns: after the last column that starts left of its middle,
+// or first when it sits above the columns
+function figSlot(fig, regs) {
+  const cx = (fig.r[0] + fig.r[2]) / 2;
+  if (fig.r[2] - fig.r[0] > 0.6 && fig.r[1] > 0.3) return regs.length - 1;   // a wide picture lower down: after the page's text
+  if (regs.length && fig.r[3] <= Math.min(...regs.map(r => r[1])) + 0.02) return -1;
+  let at = -1; regs.forEach((r, ri) => { if (r[0] <= cx) at = ri; });
+  return at;
+}
 function stopsForSpread(k) {
   const [L, R] = pagesOfSpread(k), stops = [];
   const rl = L ? (REGIONS[L] || []) : [], rr = R ? (REGIONS[R] || []) : [];
+  const fl = L ? (figsReady(L) || []) : [], fr = R ? (figsReady(R) || []) : [], late = [];   // late: pictures across both pages, shown last
   if (!rl.length && !rr.length) return [{ kind: 'spread', k }];   // art spread: show it whole
-  for (const [page, side, regs] of [[L, -1, rl], [R, 1, rr]]) {
+  for (const [page, side, regs, figs] of [[L, -1, rl, fl], [R, 1, rr, fr]]) {
     if (!page) continue;
     if (!regs.length) { stops.push({ kind: 'page', k, side }); continue; }
+    const figAt = ri => figs.filter(f => figSlot(f, regs) === ri).forEach(f => {
+      // one picture across the gutter: show both halves together, once
+      const twin = side < 0 && f.r[2] > 0.95 ? fr.find(g => g.r[0] < 0.05 && Math.min(f.r[3], g.r[3]) - Math.max(f.r[1], g.r[1]) > 0.5 * Math.min(f.r[3] - f.r[1], g.r[3] - g.r[1])) : null;
+      if (side > 0 && f.r[0] < 0.05 && fl.some(g => g.r[2] > 0.95 && Math.min(f.r[3], g.r[3]) - Math.max(f.r[1], g.r[1]) > 0.5 * Math.min(f.r[3] - f.r[1], g.r[3] - g.r[1]))) return;
+      const st = { kind: 'fig', k, side, r: f.r, fig: f, page, twin: twin ? { side: 1, r: twin.r, fig: twin, page: R } : null };
+      if (twin) late.push(st); else stops.push(st);
+    });
+    figAt(-1);
     regs.forEach((r, ri) => {
       let z = readZoom();
       const wpx = (r[2] - r[0]) * view.s * z;
@@ -894,9 +1046,10 @@ function stopsForSpread(k) {
       const h = (r[3] - r[1]) * PAGE_H;
       const parts = Math.max(1, Math.ceil((h - 0.02) / (visW * 0.9)));
       for (let i = 0; i < parts; i++) stops.push({ kind: 'col', k, side, r, z, part: i, parts, visW, ri, nr: regs.length });
+      figAt(ri);
     });
   }
-  return stops;
+  return stops.concat(late);
 }
 function applyStop(st, dur = 0.75) {
   let cam, rect, amt = 0;
@@ -906,6 +1059,15 @@ function applyStop(st, dur = 0.75) {
     const z = Math.min(availH / (PAGE_H * view.s), (view.vw - 60) / view.s) * 0.98;
     const cx = view.offset + st.side * 0.5;
     cam = camFor(Math.max(1, z), cx, 0, view.vw / 2, UI.top + availH / 2);
+  } else if (st.kind === 'fig') {
+    // a picture: fit it, with its caption, into the free part of the screen
+    const area = s => { let r = s.r; for (const c of s.fig.cap || []) r = [Math.min(r[0], c.box[0]), Math.min(r[1], c.box[1]), Math.max(r[2], c.box[2]), Math.max(r[3], c.box[3])]; return pageRectWorld(s.side, r); };
+    const w = area(st);
+    if (st.twin) { const v = area(st.twin); w.x0 = Math.min(w.x0, v.x0); w.x1 = Math.max(w.x1, v.x1); w.y0 = Math.max(w.y0, v.y0); w.y1 = Math.min(w.y1, v.y1); }
+    const fw = w.x1 - w.x0, fh = w.y0 - w.y1;
+    const z = Math.max(1, Math.min(availH * 0.9 / (fh * view.s), (view.vw - 80) / (fw * view.s), 4));
+    cam = camFor(z, (w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2, view.vw / 2, UI.top + availH / 2);
+    rect = [w.x0 - 0.01, w.y1 - 0.01, w.x1 + 0.01, w.y0 + 0.01]; amt = 1;
   } else {
     const w = pageRectWorld(st.side, st.r), z = st.z;
     const pageW = view.s * z;
@@ -929,7 +1091,9 @@ function tweenCam(c, dur) {
   view.zoomTarget = c.z; view.txT = c.tx; view.tyT = c.ty; view.panV = null;
   pumpLoads(); updateZoomUI(); dirty = true;
 }
+function prefetchFigs(k) { for (let j = Math.max(0, k - 1); j <= Math.min(LAST, k + 2); j++) for (const p of pagesOfSpread(j)) if (p && (REGIONS[p] || []).length) figsFor(p); }
 function guideStart(k, idx = 0) {
+  prefetchFigs(k);
   guide.on = true; guide.spread = k; guide.stops = stopsForSpread(k);
   guide.idx = Math.max(0, Math.min(guide.stops.length - 1, idx < 0 ? guide.stops.length + idx : idx));
   document.body.classList.add('reading');
@@ -949,7 +1113,7 @@ function guideStep(dir) {
   // end of the spread: turn the page and keep reading
   if (!flip(dir)) return;
   const nk = Math.max(0, Math.min(LAST, k + dir));
-  guide.spread = nk; guide.stops = stopsForSpread(nk); guide.idx = dir > 0 ? 0 : guide.stops.length - 1;
+  prefetchFigs(nk); guide.spread = nk; guide.stops = stopsForSpread(nk); guide.idx = dir > 0 ? 0 : guide.stops.length - 1;
   spot.goalAmt = 0;
   later(() => applyStop(guide.stops[guide.idx], 0.9), 140);
 }
@@ -966,13 +1130,20 @@ function guideAt(px, py) {
   guideStart(k, Math.max(0, idx));
   return true;
 }
+// Guided reading shows where you are for a moment after each move, then gets out of the way.
+// The keys are shown only the first few times guided reading is used.
+let readHintT = 0, readHintSeen = +(localStorage.getItem('mag.guideHints') || 0), readHintSession = false;
 function updateReadUI(st) {
   const el = $('readHint');
-  if (!st || !guide.on) { el.classList.remove('show'); return; }
+  clearTimeout(readHintT);
+  if (!st || !guide.on) { el.classList.remove('show'); readHintSession = false; return; }
+  if (!readHintSession) { readHintSession = true; readHintSeen++; try { localStorage.setItem('mag.guideHints', String(readHintSeen)); } catch (e) {} }
   const n = guide.stops.length, i = guide.idx + 1;
-  el.querySelector('.rpos').textContent = st.kind === 'col' ? `Column ${st.ri + 1} of ${st.nr} · ${st.side < 0 ? 'left' : 'right'} page` : st.kind === 'spread' ? 'Full spread' : 'Full page';
+  el.querySelector('.rpos').textContent = st.kind === 'col' ? `Column ${st.ri + 1} of ${st.nr} · ${st.side < 0 ? 'left' : 'right'} page` : st.kind === 'spread' ? 'Full spread' : st.kind === 'fig' ? 'Picture' : 'Full page';
   el.querySelector('.rbar i').style.width = (i / n * 100) + '%';
+  el.classList.toggle('keys', readHintSeen <= 3);
   el.classList.add('show');
+  readHintT = setTimeout(() => el.classList.remove('show'), readHintSeen <= 3 ? 4200 : 1800);
 }
 // ---------- Rendering ----------
 function reversePage(p) { const r = p % 2 ? p + 1 : p - 1; return r >= 1 && r <= N_PAGES ? r : 0; }
@@ -1069,6 +1240,7 @@ function render() {
     gl.uniform1f(progStatic.u.uDir, dir); gl.uniform1f(progStatic.u.uOffset, off); gl.uniform1f(progStatic.u.uZ, 0);
     gl.uniform4f(progStatic.u.uFocus, ...spot.rect); gl.uniform1f(progStatic.u.uFocusAmt, spot.amt);
     gl.uniform1f(progStatic.u.uAntique, look.w.antique); gl.uniform2f(progStatic.u.uSeed, page * 1.618 + 3.1, 0);
+    setHighlightUniforms(progStatic, hl.on);
     gl.drawElements(gl.TRIANGLES, meshQuad.count, gl.UNSIGNED_SHORT, 0);
   }
   // turning sheets
@@ -1083,6 +1255,7 @@ function render() {
       gl.uniform3f(progTurn.u.uFold, ...t.fold); gl.uniform1f(progTurn.u.uR, t.R); gl.uniform1f(progTurn.u.uArc, t.arc);
       gl.uniform1f(progTurn.u.uDir, t.dir); gl.uniform1f(progTurn.u.uOffset, off); gl.uniform1f(progTurn.u.uFocusAmt, 0);
       gl.uniform1f(progTurn.u.uAntique, look.w.antique); gl.uniform2f(progTurn.u.uSeed, up * 1.618 + 3.1, down * 1.618 + 3.1);
+      setHighlightUniforms(progTurn, false);
       // flat part: lower sheets above higher ones on the right; flap: higher sheets on top on the left
       const r = t.sheet / N_SHEETS;
       gl.uniform2f(progTurn.u.uBias, 0.0015 + (1 - r) * 0.002 * (t.dir > 0 ? 1 : 0), 0.0015 + r * 0.004);
@@ -1796,8 +1969,9 @@ if (REC) {
 } else requestAnimationFrame(frame);
 window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2, links: () => LINKS, PAGE_H, settledSpread };
 // hooks for read-aloud (readaloud.js)
+function setHighlight(h) { hl.on = !!h; if (h) { hl.bands = h.bands; hl.word = h.word; hl.a = h.a; hl.wa = h.wa; } dirty = true; wake(); }
 window.__read = { MAG, LAST, guide, view, turns, flip, worldToScreen, pageRectWorld, pagesOfSpread, targetSpread, settledSpread,
-  stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel,
+  stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel, setHighlight, figsFor, prefetchFigs,
   busy: () => turns.length > 0 || pointer.down };
 { const s = document.createElement('script'); s.src = 'readaloud.js'; document.body.appendChild(s); }
 }
