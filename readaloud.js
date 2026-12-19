@@ -881,7 +881,7 @@ if ('mediaSession' in navigator) {
 
 $('bListen').onclick = () => { if (!S.on) open(); else close(); };
 // get the voice ready before it is asked for: on pointing at Listen, and soon after opening for people who listen
-$('bListen').addEventListener('pointerenter', e => { if (MAG.text && e.pointerType === 'mouse') startEngine(); });
+$('bListen').addEventListener('pointerenter', e => { if (MAG.text && e.pointerType === 'mouse' && !CRASHED && CRASHES < 2) startEngine(); });
 if (store.get('mag.ttsUsed') && MAG.text && !CRASHED && !MOBILE) (window.requestIdleCallback || setTimeout)(() => startEngine(), { timeout: 4000 });
 $('laPlay').onclick = () => { if (S.playing) pause(); else play(); };
 $('laBack').onclick = () => skip(-1);
