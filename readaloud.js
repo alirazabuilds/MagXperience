@@ -221,8 +221,10 @@ function fitToSpeed(i) {
   const it = S.list[i]; if (!it || it.art || it.job || it.res) return;
   const lim = phraseLimit(); if (it.text.length <= lim) return;
   const parts = splitLong(it.words, lim, lim < 280);
-  if (parts.length > 1) S.list.splice(i, 1, ...parts.map(sentenceOf));
+  if (parts.length > 1) S.list.splice(i, 1, ...parts.map(ws => like(it, sentenceOf(ws))));
 }
+// a piece cut from an item keeps what it belongs to (a caption keeps its picture)
+function like(src, it) { if (src && src.figStop) it.figStop = src.figStop; return it; }
 function sentenceOf(ws) {
   let text = '';
   ws.forEach((w, i) => { text += w.join ? w.s.replace(/[-‐]$/, '') : w.s; if (i < ws.length - 1 && !w.join) text += ' '; });
@@ -336,6 +338,8 @@ function addFigures(k, from) {
     if (prev) { for (let i = S.list.length - 1; i >= from; i--) { const it = S.list[i]; if (!it.art && !it.figStop && it.lines.some(l => mine(l, prev.side, prev.ri))) { at = i + 1; break; } } }
     else { const i = S.list.findIndex((it, j) => j >= from && !it.art && !it.figStop && it.lines.some(l => mine(l, st.side))); at = i; }
     if (at < 0) at = S.list.length;
+    // after pictures already placed behind the same column, so they keep their order
+    while (at < S.list.length && (S.list[at].fig || S.list[at].figStop)) at++;
     const items = [{ art: true, fig: true, k, r: st.r, hold: 1 }];
     const capOf = s => (s.fig.cap || []).map(c => ({ k, side: s.side, ri: -1, page: s.page, box: c.box, text: c.text.replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim() })).filter(l => l.text);
     const caps = [...capOf(st), ...(st.twin ? capOf(st.twin) : [])];
@@ -413,13 +417,13 @@ async function seekTo(k, stop, at) {
 function quickStart(i = 0, rest) {
   const it = S.list[i]; if (!it || it.art) return;
   const ws = rest || it.words;
-  if (ws.length < 9) { if (rest) S.list.splice(i, 1, sentenceOf(ws)); return; }
+  if (ws.length < 9) { if (rest) S.list.splice(i, 1, like(it, sentenceOf(ws))); return; }
   // cut at the first breath (comma, dash) within the first few words; failing that, after ~6 words
   let cut = -1;
   for (let j = 2; j < Math.min(ws.length - 3, 11); j++) if (ws[j].pause) { cut = j + 1; break; }
   if (cut < 0 && ws.length > 14) cut = 6;
-  if (cut < 0) { if (rest) S.list.splice(i, 1, sentenceOf(ws)); return; }
-  S.list.splice(i, 1, sentenceOf(ws.slice(0, cut)), sentenceOf(ws.slice(cut)));
+  if (cut < 0) { if (rest) S.list.splice(i, 1, like(it, sentenceOf(ws))); return; }
+  S.list.splice(i, 1, like(it, sentenceOf(ws.slice(0, cut))), like(it, sentenceOf(ws.slice(cut))));
 }
 function stopSource() { if (S.src) { S.src.onended = null; try { S.src.stop(); } catch (e) {} S.src = null; } }
 async function playNext() {
@@ -614,8 +618,10 @@ function play(at) {
   // where to start: the sentence you paused on, the spot you left last time, the column you're on, or the top of the spread
   const k = R.targetSpread(), it = S.list[S.idx];
   if (it && !it.art && it.k0 <= k && it.k >= k) {
-    const l = it.lines.find(x => x.k === k) || it.lines[0];
-    const idx = Math.max(0, stopIndexFor(l, R.stopsForSpread(k)));
+    const l = it.lines.find(x => x.k === k) || it.lines[0], ss = R.stopsForSpread(k);
+    // a caption resumes on its picture, not on a column
+    const fi = it.figStop ? ss.findIndex(x => x.kind === 'fig' && (x.r === it.figStop || (x.twin && x.twin.r === it.figStop))) : -1;
+    const idx = Math.max(0, fi >= 0 ? fi : stopIndexFor(l, ss));
     if (!guide.on || guide.spread !== k || guide.idx !== idx) R.guideStart(k, idx);
     S.back = it.k0 < k;                 // the sentence starts over on the page before: turn back to it
     S.expect = { k, idx: guide.idx }; playNext(); return;
