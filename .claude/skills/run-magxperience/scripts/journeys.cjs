@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// Walks MagXperience like a reader would, in a real (headless) Chromium, and writes proof:
+// screenshots, a video of each viewport, and report.md / report.json with pass/fail per check.
+//
+//   node journeys.cjs [--url http://localhost:8090/] [--only import,turns,guided,contents,listen,shelves,phone]
+//                     [--out test-output/<stamp>] [--keep-library] [--headed]
+//
+// Needs: the app served on --url (scripts/serve.sh) and test PDFs in test-pdfs/ (scripts/setup.sh).
+// Exit code 0 only when every check passed.
+const { chromium, devices } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const ROOT = execFileSync('git', ['-C', __dirname, 'rev-parse', '--show-toplevel']).toString().trim();
+const args = process.argv.slice(2);
+const arg = (k, d) => { const i = args.indexOf('--' + k); return i < 0 ? d : (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true); };
+const URL0 = String(arg('url', 'http://localhost:8090/'));
+const ALL = ['import', 'turns', 'guided', 'contents', 'listen', 'shelves', 'phone'];
+const ONLY = arg('only') ? String(arg('only')).split(',') : ALL;
+const STAMP = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+const OUT = path.resolve(ROOT, String(arg('out', `test-output/${STAMP}`)));
+const PROFILE = path.join(ROOT, 'test-output', '.profile');   // shared by the laptop and phone runs, so the library carries over
+const PDFS = path.join(ROOT, 'test-pdfs');
+fs.mkdirSync(OUT, { recursive: true });
+
+const results = []; let shotN = 0;
+const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+function note(name, detail = '') { results.push({ name, ok: true, note: true, detail: String(detail) }); log('NOTE', name, detail); }
+function check(name, ok, detail = '') { results.push({ name, ok: !!ok, detail: String(detail) }); log(ok ? 'PASS' : 'FAIL', name, detail); return !!ok; }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function waitFor(page, fn, arg, timeout = 30000, every = 250) {
+  const t0 = Date.now();
+  for (;;) { try { const v = await page.evaluate(fn, arg); if (v) return v; } catch (e) { /* page may be reloading */ } if (Date.now() - t0 > timeout) return null; await sleep(every); }
+}
+async function shot(page, name) { const f = path.join(OUT, `${String(++shotN).padStart(2, '0')}-${name}.png`); await page.screenshot({ path: f }); return f; }
+
+// "Is this a black / blank screen?" — decodes the screenshot in a scratch page and measures it.
+let probe;
+async function pixelStats(file) {
+  const b64 = fs.readFileSync(file).toString('base64');
+  return probe.evaluate(async src => {
+    const img = new Image(); img.src = src; await img.decode();
+    const c = new OffscreenCanvas(img.width, img.height); const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, img.width, img.height).data; let sum = 0, sum2 = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4 * 97) { const l = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; sum += l; sum2 += l * l; n++; }
+    const mean = sum / n; return { mean: Math.round(mean), sd: Math.round(Math.sqrt(sum2 / n - mean * mean)) };
+  }, 'data:image/png;base64,' + b64);
+}
+async function notBlank(page, name, label) {
+  const f = await shot(page, name); const s = await pixelStats(f);
+  return check(`${label}: screen shows something (not black/blank)`, s.mean > 25 && s.sd > 12, `luma mean ${s.mean}, spread ${s.sd}`);
+}
+
+const lib = page => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('mag.lib.v1')) || {}; } catch (e) { return {}; } });
+async function idsByKind(page) {
+  const c = await lib(page); const out = { magazine: [], book: [], paper: [] };
+  for (const m of Object.values(c.mags || {})) (out[m.kind || 'magazine'] || out.magazine).push({ id: m.id, title: m.title, n: m.n });
+  return out;
+}
+async function openMag(page, id) {
+  await page.goto(URL0 + '?mag=' + encodeURIComponent(id), { waitUntil: 'domcontentloaded' });
+  return waitFor(page, () => window.__ready === true && !!window.__read, null, 60000);
+}
+const spread = page => page.evaluate(() => window.__read.targetSpread());
+const settled = page => waitFor(page, () => window.__read.turns.length === 0, null, 8000, 100);
+
+async function newContext(opts) {
+  return chromium.launchPersistentContext(PROFILE, {
+    headless: !arg('headed'),
+    args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    recordVideo: { dir: OUT, size: opts.viewport },
+    ...opts,
+  });
+}
+function watchConsole(page, tag) {
+  const errs = [];
+  page.on('pageerror', e => errs.push(`[${tag}] ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error' && !/favicon|fonts\.g|Failed to load resource/.test(m.text())) errs.push(`[${tag}] ${m.text()}`); });
+  return errs;
+}
+
+(async () => {
+  if (!arg('keep-library') && ONLY.includes('import')) fs.rmSync(PROFILE, { recursive: true, force: true });
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  probe = await browser.newPage();
+
+  // ---------------- laptop ----------------
+  const ctx = await newContext({ viewport: { width: 1440, height: 900 } });
+  const page = ctx.pages()[0] || await ctx.newPage();
+  const errLaptop = watchConsole(page, 'laptop');
+  try {
+    await page.goto(URL0, { waitUntil: 'domcontentloaded' });
+
+    if (ONLY.includes('import')) {
+      log('— import: magazine, book and papers through the shelf’s file picker');
+      await waitFor(page, () => !!document.getElementById('libFile'), null, 20000);
+      await page.click('#lib [data-k="magazine"]').catch(() => {});
+      const files = ['test-magazine.pdf', 'test-book.pdf', 'arxiv-1706.03762.pdf', 'arxiv-1512.03385.pdf'].map(f => path.join(PDFS, f)).filter(f => fs.existsSync(f));
+      await page.setInputFiles('#libFile', files);
+      await sleep(1500); await shot(page, 'import-queued');
+      const t0 = Date.now();
+      const done = await waitFor(page, n => { const c = JSON.parse(localStorage.getItem('mag.lib.v1') || '{}'); return Object.keys(c.mags || {}).length >= n && !document.querySelector('#lib .lcard.job'); }, files.length, 6 * 60000, 1000);
+      check('Import: every PDF converts and lands in the library', done, `${files.length} files in ${Math.round((Date.now() - t0) / 1000)} s`);
+      const k = await idsByKind(page);
+      check('Import: magazine goes on the Magazines shelf', k.magazine.some(m => /magazine|paperworks/i.test(m.title || '')), JSON.stringify(k.magazine.map(m => m.title)));
+      check('Import: long PDF goes on the Books shelf', k.book.length >= 1, JSON.stringify(k.book.map(m => `${m.title} (${m.n} p)`)));
+      if (files.length > 2) check('Import: arXiv papers go on the Papers shelf', k.paper.length >= files.length - 2, JSON.stringify(k.paper.map(m => m.title)));
+      await shot(page, 'import-done');
+    }
+
+    const kinds = await idsByKind(page);
+    const magId = (kinds.magazine.find(m => /magazine|paperworks/i.test(m.title || '')) || kinds.magazine[0] || {}).id;
+    if (!magId) throw new Error('No test magazine in the library. Run with the import journey first (drop --keep-library).');
+
+    if (ONLY.some(j => ['turns', 'guided', 'contents', 'listen'].includes(j))) {
+      check('Open: magazine opens from the shelf', await openMag(page, magId));
+      await sleep(800); await notBlank(page, 'magazine-cover', 'Laptop magazine cover');
+    }
+
+    if (ONLY.includes('turns')) {
+      log('— page turns: keys, toolbar, dragging a corner');
+      // frame rate during a turn: page physics must hold up on slow machines too (low-power laptops, phones in Low Power Mode run at 30 fps)
+      const fr = await page.evaluate(() => new Promise(res => { const ts = []; window.__api.flip(1); const f = t => { ts.push(t); if (ts.length < 25) requestAnimationFrame(f); else { const d = ts.slice(1).map((x, i) => x - ts[i]); res(Math.round(1000 / (d.reduce((a, b) => a + b) / d.length))); } }; requestAnimationFrame(f); }));
+      await settled(page); await page.keyboard.press('Home'); await settled(page); await sleep(400);
+      note('Turns: frame rate while a page turns', `${fr} fps on this machine (software WebGL here; a laptop GPU gives 60+). Dragging must also work at 20–30 fps.`);
+      const s0 = await spread(page);
+      await page.keyboard.press('ArrowRight'); await sleep(250); await shot(page, 'turn-mid-flight'); await settled(page);
+      const s1 = await spread(page);
+      check('Turns: → turns to the next spread', s1 === s0 + 1, `${s0} → ${s1}`);
+      await sleep(400); await notBlank(page, 'turn-spread-1', 'Opening spread (photo across the gutter)');
+      await page.click('#bNext'); await settled(page);
+      check('Turns: toolbar › button turns', (await spread(page)) === s1 + 1);
+      // drag the right page's bottom corner across to the left, like a real page
+      const r = await page.evaluate(() => { const R = window.__read; const rc = R.pageRectWorld(1, [0, 0, 1, 1]); const a = R.worldToScreen(rc.x1 - 0.015, rc.y1 + 0.015); return { x: a.x, y: a.y, w: innerWidth }; }).catch(() => null);
+      const before = await spread(page);
+      if (r) {
+        await page.mouse.move(r.x - 3, r.y - 3); await page.mouse.down();
+        // a hand-paced drag (~1.2 s), then a short hold before letting go: the software-rendered
+        // WebGL in a container draws slower than a laptop, and a too-quick flick can be read as a let-go near the corner
+        for (let i = 1; i <= 40; i++) { await page.mouse.move(r.x - (r.x - r.w * 0.12) * i / 40, r.y - 60 * Math.sin(Math.PI * i / 40)); if (i === 20) await shot(page, 'turn-drag-corner'); await sleep(30); }
+        await sleep(300); await page.mouse.up(); await settled(page);
+      }
+      check('Turns: dragging the corner turns the page', (await spread(page)) === before + 1, r ? `${before} → ${await spread(page)}` : 'could not find the corner');
+      const now = await spread(page);
+      await page.keyboard.press('ArrowLeft'); await settled(page);
+      check('Turns: ← goes back', (await spread(page)) === now - 1, `${now} → ${await spread(page)}`);
+      await page.keyboard.press('Home'); await settled(page);
+    }
+
+    if (ONLY.includes('guided')) {
+      log('— guided reading: Space walks the columns');
+      await page.keyboard.press('ArrowRight'); await settled(page); await sleep(300);
+      const z0 = await page.evaluate(() => window.__read.view.zoom);
+      await page.keyboard.press('Space'); await sleep(1400);
+      const g1 = await page.evaluate(() => ({ idx: window.__read.guide.idx, zoom: window.__read.view.zoom }));
+      check('Guided: Space zooms into the first column', g1.zoom > z0 * 1.3 && g1.idx >= 0, `zoom ${z0.toFixed(2)} → ${g1.zoom.toFixed(2)}, column ${g1.idx}`);
+      await shot(page, 'guided-column-1');
+      await page.keyboard.press('Space'); await sleep(1400);
+      const g2 = await page.evaluate(() => window.__read.guide.idx);
+      check('Guided: Space again moves to the next column', g2 > g1.idx, `column ${g1.idx} → ${g2}`);
+      await shot(page, 'guided-column-2');
+      await page.keyboard.press('Escape'); await sleep(1200);
+      check('Guided: Esc returns to the whole spread', (await page.evaluate(() => window.__read.view.zoom)) < g1.zoom * 0.8);
+    }
+
+    if (ONLY.includes('contents')) {
+      log('— contents and all pages');
+      await page.keyboard.press('c'); await sleep(700);
+      const n = await page.$$eval('#tocList button, #tocList a, #tocList [data-p]', els => els.length).catch(() => 0);
+      check('Contents: C opens the list with entries from the bookmarks', n >= 4, `${n} entries`);
+      await shot(page, 'contents');
+      const s0 = await spread(page);
+      const items = await page.$$('#tocList button, #tocList a, #tocList [data-p]');
+      if (items.length) { await items[Math.min(items.length - 1, 3)].click(); await sleep(1500); await settled(page); }
+      check('Contents: picking an entry jumps there', (await spread(page)) !== s0, `${s0} → ${await spread(page)}`);
+      await page.keyboard.press('Escape'); await page.keyboard.press('g'); await sleep(800); await shot(page, 'all-pages');
+      check('All pages: G shows the page grid', await page.$eval('#grid', e => !e.hidden).catch(() => false));
+      await page.keyboard.press('Escape'); await sleep(500);
+    }
+
+    if (ONLY.includes('listen')) {
+      log('— listen: read aloud, then switch voice mid-sentence (first run downloads ~90 MB voice)');
+      await page.keyboard.press('Home'); await settled(page); await page.keyboard.press('ArrowRight'); await settled(page);
+      await page.keyboard.press('a'); await sleep(1500); await shot(page, 'listen-starting');
+      const t0 = Date.now();
+      const playing = await waitFor(page, () => { const s = window.READ && window.READ.state(); return s && s.playing && s.word != null && s.voice ? s : null; }, null, 5 * 60000, 500);
+      check('Listen: the voice starts reading', playing, playing ? `${Math.round((Date.now() - t0) / 1000)} s to first word, voice ${playing.voice}, engine ${playing.engine}/${playing.device}` : 'no audio within 5 min');
+      if (playing) {
+        await sleep(2500); await shot(page, 'listen-highlight');
+        const a = await page.evaluate(() => window.READ.state());
+        check('Listen: words advance while it plays', a.idx > playing.idx || a.word !== playing.word, `sentence ${playing.idx} word ${playing.word} → sentence ${a.idx} word ${a.word}`);
+        check('Listen: player sits in the bottom toolbar', await page.$eval('#listenBar', e => !e.hidden && e.getBoundingClientRect().bottom <= innerHeight + 1));
+        // switch voice
+        await page.click('#laVoiceBtn'); await sleep(300); await shot(page, 'listen-voice-menu');
+        const from = await page.evaluate(() => window.READ.state());
+        const to = from.voice === 'bm_george' ? 'af_bella' : 'bm_george';   // the last voice picked is remembered, so pick a different one
+        await page.click(`#laVoiceList [data-v="${to}"]`);
+        const t1 = Date.now();
+        const sw = await waitFor(page, v => { const s = window.READ.state(); return s.playing && s.voice === v ? s : null; }, to, 60000, 100);
+        const secs = (Date.now() - t1) / 1000;
+        check(`Listen: switching voice (${from.voice} → ${to}) changes the voice`, sw, sw ? `${secs.toFixed(1)} s until the new voice is heard` : 'still the old voice after 60 s');
+        // speed depends on the machine (WebGPU laptop vs CPU-only container), so it's measured, not judged
+        if (sw) note('Listen: time from picking a voice to hearing it', `${secs.toFixed(1)} s on this machine (voice engine: ${sw.device}, ${require('os').cpus().length} CPU cores). Compare with the time to the first word above.`);
+        if (sw) {
+          check('Listen: switching voice carries on from the same place (no restart)', sw.idx >= from.idx && sw.idx <= from.idx + 1, `sentence ${from.idx} → ${sw.idx}`);
+          // no sentence in the old voice after the switch
+          await sleep(4000);
+          const later = await page.evaluate(() => window.READ.state());
+          check('Listen: no stray sentence in the old voice after switching', later.voice === to, `voice now ${later.voice}`);
+        }
+        await page.keyboard.press('Escape'); await sleep(300);   // first Esc closes the voice menu (it stays open on purpose so voices can be tried in a row)
+        check('Listen: Esc closes the voice menu first', await page.$eval('#laVoices', e => e.hidden));
+        await page.keyboard.press('Escape'); await sleep(800);
+        check('Listen: Esc stops and the normal toolbar comes back', await page.evaluate(() => !window.READ.state().on && document.getElementById('listenBar').hidden));
+      }
+    }
+
+    if (ONLY.includes('shelves')) {
+      log('— library shelves: book, paper, finished');
+      const k = await idsByKind(page);
+      if (k.book[0]) {
+        check('Shelves: book opens', await openMag(page, k.book[0].id)); await sleep(800);
+        await notBlank(page, 'book-open', 'Book');
+        check('Shelves: book has its chapters as contents', await page.evaluate(() => (window.__read.MAG.toc || []).flatMap(s => s[1] || []).length >= 10));
+      }
+      if (k.paper[0]) {
+        check('Shelves: paper opens', await openMag(page, k.paper[0].id)); await sleep(800);
+        await page.keyboard.press('c'); await sleep(700); await shot(page, 'paper-outline');
+        check('Shelves: paper outline lists numbered sections and Figures and tables', await page.evaluate(() => /Figures and tables/i.test(document.getElementById('tocList').textContent) && /\b1\b/.test(document.getElementById('tocList').textContent)));
+        await page.keyboard.press('Escape');
+      }
+      await openMag(page, magId);
+      await page.keyboard.press('End'); await settled(page); await sleep(2000);
+      await page.keyboard.press('l'); await sleep(900);
+      await page.click('#lib [data-k="magazine"]'); await page.click('#lib [data-f="finished"]'); await sleep(500);
+      await shot(page, 'library-finished');
+      check('Shelves: reaching the back cover marks the magazine finished', await page.$$eval('#lib .lcard[data-id]', (els, id) => els.some(e => e.dataset.id === id), magId));
+      await page.click('#lib [data-f="all"]'); await sleep(300); await shot(page, 'library-all');
+      await page.keyboard.press('Escape');
+    }
+  } catch (e) { check('Laptop journeys ran to the end', false, e.stack.split('\n').slice(0, 3).join(' | ')); }
+  const lapVid = page.video(); await page.close(); await ctx.close();
+  try { fs.renameSync(await lapVid.path(), path.join(OUT, 'laptop.webm')); } catch (e) { log('video:', e.message); }
+
+  // ---------------- iPhone ----------------
+  if (ONLY.includes('phone')) {
+    log('— iPhone (touch, phone-sized screen): open, swipe, toolbar fits');
+    const dev = devices['iPhone 15'] || devices['iPhone 13'];
+    const pctx = await newContext({ ...dev, viewport: dev.viewport, recordVideo: { dir: OUT, size: dev.viewport } });
+    const p = pctx.pages()[0] || await pctx.newPage();
+    const errPhone = watchConsole(p, 'iphone');
+    try {
+      const k = await (async () => { await p.goto(URL0, { waitUntil: 'domcontentloaded' }); await sleep(1500); return idsByKind(p); })();
+      const id = (k.magazine.find(m => /magazine|paperworks/i.test(m.title || '')) || k.magazine[0] || {}).id;
+      check('iPhone: library loads with the magazine', !!id);
+      await shot(p, 'iphone-library');
+      check('iPhone: magazine opens', id && await openMag(p, id)); await sleep(1200);
+      await notBlank(p, 'iphone-cover', 'iPhone cover');
+      const fits = await p.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, w: innerWidth, bar: document.querySelector('#bottom .bar').getBoundingClientRect().right }));
+      check('iPhone: nothing spills off the side of the screen', fits.sw <= fits.w + 1 && fits.bar <= fits.w + 1, JSON.stringify(fits));
+      const s0 = await spread(p);
+      const cdp = await pctx.newCDPSession(p);
+      const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      const W = dev.viewport.width, H = dev.viewport.height;
+      // thumb on the right edge of the page, swiped toward the left
+      const g = await p.evaluate(() => { const R = window.__read; const rc = R.pageRectWorld(1, [0, 0, 1, 1]); const a = R.worldToScreen(rc.x1 - 0.06, (rc.y0 + rc.y1) / 2); return a; });
+      await touch('touchStart', g.x, g.y);
+      for (let i = 1; i <= 12; i++) { await touch('touchMove', g.x - W * 0.6 * i / 12, g.y); await sleep(16); }
+      await touch('touchEnd'); await settled(p); await sleep(600);
+      check('iPhone: swiping left turns the page', (await spread(p)) > s0, `${s0} → ${await spread(p)}`);
+      await notBlank(p, 'iphone-after-swipe', 'iPhone after a swipe');
+      await p.setViewportSize({ width: dev.viewport.height, height: dev.viewport.width }); await sleep(1200);
+      await notBlank(p, 'iphone-landscape', 'iPhone landscape');
+    } catch (e) { check('iPhone journeys ran to the end', false, e.stack.split('\n').slice(0, 3).join(' | ')); }
+    const phVid = p.video(); await p.close(); await pctx.close();
+    try { fs.renameSync(await phVid.path(), path.join(OUT, 'iphone.webm')); } catch (e) { log('video:', e.message); }
+    errLaptop.push(...errPhone);
+  }
+
+  check('No uncaught errors in the browser console', errLaptop.length === 0, errLaptop.slice(0, 5).join(' || '));
+  await browser.close();
+
+  // keep only the named videos (laptop / iphone) as mp4; drop Playwright's hashed copies and blank start pages
+  for (const f of fs.readdirSync(OUT).filter(f => /^page@.*\.webm$/.test(f))) fs.rmSync(path.join(OUT, f));
+  for (const f of fs.readdirSync(OUT).filter(f => f.endsWith('.webm'))) {
+    const src = path.join(OUT, f), dst = src.replace(/\.webm$/, '.mp4');
+    try { execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', src, '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', dst]); fs.rmSync(src); } catch (e) {}
+  }
+  const checks = results.filter(r => !r.note), pass = checks.filter(r => r.ok).length;
+  const md = [`# MagXperience journeys — ${STAMP}`, '', `URL: ${URL0}  ·  ${pass}/${checks.length} checks passed`, '',
+    '| | Check | Detail |', '|---|---|---|', ...results.map(r => `| ${r.note ? 'ℹ️' : r.ok ? '✅' : '❌'} | ${r.name} | ${r.detail.replace(/\|/g, '\\|')} |`), '',
+    'Screenshots and videos are in this folder.'].join('\n');
+  fs.writeFileSync(path.join(OUT, 'report.md'), md);
+  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ url: URL0, stamp: STAMP, results }, null, 2));
+  log(`${pass}/${checks.length} passed. Report: ${path.relative(ROOT, OUT)}/report.md`);
+  process.exit(pass === checks.length ? 0 : 1);
+})();

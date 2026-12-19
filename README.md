@@ -10,3 +10,13 @@ A magazine shelf for PDF magazines. Pages turn like real paper (WebGL page curl)
 - This repository holds only the app's code. No magazines are included.
 
 Keys: ← → turn pages, Space guided reading, A read aloud, C contents, G all pages, M reading look, L library, F full screen.
+
+## Developing
+
+Every change is checked in a real browser before its pull request, by walking the app like a reader: importing a magazine, a book and papers, turning pages, guided reading, Listen with a voice change, the library shelves, and a phone-sized screen. The steps, scripts and test PDFs (all generated, nothing copyrighted) are in [.claude/skills/run-magxperience](.claude/skills/run-magxperience/SKILL.md):
+
+```bash
+.claude/skills/run-magxperience/scripts/setup.sh    # once: local pdf.js + voice engine, test PDFs
+.claude/skills/run-magxperience/scripts/serve.sh    # http://localhost:8090/
+node .claude/skills/run-magxperience/scripts/journeys.cjs   # report, screenshots and videos in test-output/
+```
