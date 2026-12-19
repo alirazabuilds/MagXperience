@@ -482,7 +482,8 @@ async function seekTo(k, stop, at) {
   let i = -1;
   try {
   // a page that opens in the middle of a sentence: start at its first whole sentence, not mid-phrase
-  S.tail = await tailBefore(k); if (gen !== S.gen) return;
+  const tail = await tailBefore(k); if (gen !== S.gen) return;
+  S.tail = tail;
   await buildFrom(k); if (gen !== S.gen) return;
   const atLine = l => at && l.page === at.page && Math.abs(l.box[1] - at.y) < 0.004;
   const inStop = l => stop && stop.kind === 'col' && l.k === k && l.side === stop.side && l.ri === stop.ri && (stop.parts === 1 || partOf(l, stop) >= stop.part);
