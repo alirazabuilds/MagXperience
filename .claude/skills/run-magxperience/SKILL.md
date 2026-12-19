@@ -86,7 +86,7 @@ while something looks wrong (overlapping text, wrong colours, a half-drawn page)
 3. Open the screenshots for your area. Fix anything broken and re-run only the journeys
    that failed (`--keep-library --only …`).
 4. In the PR description, paste the `report.md` table and say what you looked at. Attach
-   the key screenshots or the mp4 in the thread for Ali. If a check still fails for a
+   the key screenshots or the mp4 in the project thread for the owner. If a check still fails for a
    reason outside the PR, say so plainly in the PR rather than hiding it.
 
 ## Hooks the driver relies on
