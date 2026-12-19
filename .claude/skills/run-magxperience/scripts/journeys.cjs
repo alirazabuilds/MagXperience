@@ -102,12 +102,15 @@ function watchConsole(page, tag) {
       await waitFor(page, () => !!document.getElementById('libFile'), null, 20000);
       await page.click('#lib [data-k="magazine"]').catch(() => {});
       const files = ['test-magazine.pdf', 'test-book.pdf', 'arxiv-1706.03762.pdf', 'arxiv-1512.03385.pdf'].map(f => path.join(PDFS, f)).filter(f => fs.existsSync(f));
+      const before = new Set(Object.keys((await lib(page)).mags || {}));   // with --keep-library, judge only what this run adds
       await page.setInputFiles('#libFile', files);
       await sleep(1500); await shot(page, 'import-queued');
       const t0 = Date.now();
-      const done = await waitFor(page, n => { const c = JSON.parse(localStorage.getItem('mag.lib.v1') || '{}'); return Object.keys(c.mags || {}).length >= n && !document.querySelector('#lib .lcard.job'); }, files.length, 6 * 60000, 1000);
+      await waitFor(page, () => !!document.querySelector('#lib [data-job]'), null, 10000, 200);   // the job cards appear
+      const done = await waitFor(page, ([n, old]) => { const c = JSON.parse(localStorage.getItem('mag.lib.v1') || '{}'); const added = Object.keys(c.mags || {}).filter(id => !old.includes(id)).length; return added >= n && !document.querySelector('#lib [data-job]'); }, [files.length, [...before]], 6 * 60000, 1000);
       check('Import: every PDF converts and lands in the library', done, `${files.length} files in ${Math.round((Date.now() - t0) / 1000)} s`);
-      const k = await idsByKind(page);
+      const all = await idsByKind(page), k = {};
+      for (const kind in all) k[kind] = all[kind].filter(m => !before.has(m.id));
       check('Import: magazine goes on the Magazines shelf', k.magazine.some(m => /magazine|paperworks/i.test(m.title || '')), JSON.stringify(k.magazine.map(m => m.title)));
       check('Import: long PDF goes on the Books shelf', k.book.length >= 1, JSON.stringify(k.book.map(m => `${m.title} (${m.n} p)`)));
       if (files.length > 2) check('Import: arXiv papers go on the Papers shelf', k.paper.length >= files.length - 2, JSON.stringify(k.paper.map(m => m.title)));
@@ -171,6 +174,7 @@ function watchConsole(page, tag) {
 
     if (ONLY.includes('contents')) {
       log('— contents and all pages');
+      await page.keyboard.press('Home'); await settled(page);   // start from the cover, so the jump below always lands somewhere new
       await page.keyboard.press('c'); await sleep(700);
       const n = await page.$$eval('#tocList button, #tocList a, #tocList [data-p]', els => els.length).catch(() => 0);
       check('Contents: C opens the list with entries from the bookmarks', n >= 4, `${n} entries`);
