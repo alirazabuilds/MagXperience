@@ -42,12 +42,15 @@ export function textLines(items, vt) {
     let t = '', end = -1e9; const pieces = [];
     for (const q of L.parts.sort((a, b) => a.x0 - b.x0)) {
       const str = q.str.replace(/\u00ad/g, '').replace(/\s+/g, ' ');
-      if (t && q.x0 - end > 0.12 * L.size && !/\s$/.test(t) && !/^\s/.test(str)) t += ' ';
+      if (t && q.x0 - end > 0.07 * L.size && !/\s$/.test(t) && !/^\s/.test(str)) t += ' ';
       if (/\s$/.test(t) && /^\s/.test(str)) t = t.slice(0, -1);
       const i0 = t.length; t += str; pieces.push({ i0, i1: t.length, x0: q.x0, x1: q.x1 });
       end = Math.max(end, q.x1);
     }
     const lead = t.length - t.trimStart().length;
+    // a word broken over the line with a soft hyphen ("Tri-/ceratops"): the next line carries on the same word
+    const lastPart = L.parts[L.parts.length - 1];
+    L.hy = !!lastPart && /\u00ad\s*$/.test(lastPart.str);
     L.text = t.trim();
     L.pieces = pieces.map(p => ({ ...p, i0: Math.max(0, p.i0 - lead), i1: Math.min(L.text.length, p.i1 - lead) })).filter(p => p.i1 > p.i0);
     delete L.parts; delete L.str;

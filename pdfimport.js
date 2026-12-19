@@ -312,7 +312,7 @@ export async function pageText(getData, key, vpg) {
   const half = vpg[1];
   if (half != null) { W = v.width / 2; L = L.filter(l => half ? l.x0 >= W - 2 : l.x1 <= W + 2).map(l => half ? { ...l, x0: l.x0 - W, x1: l.x1 - W, pieces: (l.pieces || []).map(p => ({ ...p, x0: p.x0 - W, x1: p.x1 - W })) } : l); }
   pg.cleanup();
-  return { W, H: v.height, lines: L.map(l => ({ x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1, size: l.size, text: l.text || '', pieces: l.pieces || null })) };
+  return { W, H: v.height, lines: L.map(l => ({ x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1, size: l.size, text: l.text || '', pieces: l.pieces || null, hy: !!l.hy })) };
 }
 export async function renderZoom(getData, key, vpg, height) {
   const pdf = await zoomPdf(getData, key); const pg = await pdf.getPage(vpg[0]);
