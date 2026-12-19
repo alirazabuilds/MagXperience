@@ -801,13 +801,16 @@ function info() {
 }
 function switchDevice(d) {
   store.set('mag.ttsDevice', d); WANT_DEVICE = d;
+  // hold the place and stop playback first, so nothing below reads as a failed sentence and skips ahead
+  const it = S.cur, wi = S.on ? currentWord() : 0;
+  S.epoch++; stopSource();
   for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0; engine = 'off';
   for (const k of [...inflight.keys()]) settle(k, null);
   for (const r of waiting.values()) r(null); waiting.clear();
   memo.clear(); pace.mpc = 0;
   info(); startEngine();
   // the sound kept from the other device goes too, or a faulty graphics card's recordings would keep playing
-  sayCache.clear().then(() => restartHere());
+  sayCache.clear().then(() => restartHere(it, wi));
 }
 function setPlayIcon(playing) {
   barEl.classList.toggle('playing', playing);
@@ -869,9 +872,8 @@ function skip(dir) {
   if (!S.playing) { S.playing = true; setPlayIcon(true); audio().resume(); }
   playNext();
 }
-function restartHere() {             // voice or speed changed: carry on from the word being said, in the new voice
+function restartHere(it = S.cur, wi = currentWord()) {   // voice or speed changed: carry on from the word being said, in the new voice
   if (!S.on) return;
-  const it = S.cur, wi = currentWord();
   S.epoch++; cancelAll(); freeStale(); stopSource();
   S.back = true;                     // the words may begin on the spread before: let the page turn back
   for (const x of S.list) { x.job = null; x.res = null; x.times = null; }
