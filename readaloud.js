@@ -525,7 +525,8 @@ function quickStart(i = 0, rest) {
 // the first words come sooner when they are voiced on their own, but only up to a natural breath (a comma,
 // a dash): never in the middle of a phrase
 function splitStart(ws) {
-  if (ws.length >= 9) for (let j = 2; j < Math.min(ws.length - 4, 12); j++) if (ws[j].pause) return [ws.slice(0, j + 1), ws.slice(j + 1)];
+  const br = w => w.pause != null ? w.pause : (w.join || w.glue ? 0 : PAUSE(w.s));
+  if (ws.length >= 9) for (let j = 2; j < Math.min(ws.length - 4, 12); j++) if (br(ws[j])) return [ws.slice(0, j + 1), ws.slice(j + 1)];
   return [ws];
 }
 function stopSource() { if (S.src) { S.src.onended = null; try { S.src.stop(); } catch (e) {} S.src = null; } }
