@@ -386,10 +386,11 @@ body.listening .readhint{opacity:0!important}
    All pages, the zoom badge has "Fit spread" for zooming back out, and the folio drops "of 128". */
 @media (max-width:560px){
   #bottom{width:calc(100% - 12px);bottom:max(8px,env(safe-area-inset-bottom))}
-  .bar{width:100%;max-width:100%;padding:4px;gap:0;justify-content:space-between;overflow-x:auto;scrollbar-width:none}
-  .bar::-webkit-scrollbar{display:none}
+  /* no overflow scrolling here: it would clip the reading-look menu that opens above the bar */
+  .bar{width:100%;max-width:100%;padding:4px;gap:0;justify-content:space-between}
   .bar .tool{min-width:32px;padding:0 5px;flex:none}
   .bar .sep,#bGrid,#bZoomOut{display:none}
   .folio{min-width:0;padding:0 6px;font-size:12.5px}
   .folio .fx{display:none}
 }
+@media (max-width:370px){#bSound{display:none}.bar .tool{min-width:30px;padding:0 4px}}   /* iPhone SE / mini widths */

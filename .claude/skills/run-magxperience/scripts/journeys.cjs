@@ -311,6 +311,13 @@ function watchConsole(page, tag) {
         const off = [...b.querySelectorAll('button, .folio')].filter(e => e.offsetParent && !e.hidden).filter(e => { const q = e.getBoundingClientRect(); return q.width && (q.left < r.left - 1 || q.right > r.right + 1); }).map(e => e.id || e.className);
         return { page: document.scrollingElement.scrollWidth, screen: innerWidth, barLeft: Math.round(r.left), barRight: Math.round(r.right), barOverflow: b.scrollWidth - b.clientWidth, clipped: off }; });
       check('iPhone: nothing spills off the side of the screen', fits.page <= fits.screen + 1 && fits.barLeft >= 0 && fits.barRight <= fits.screen + 1 && fits.barOverflow <= 1 && !fits.clipped.length, JSON.stringify(fits));
+      // the reading-look menu opens above the toolbar and must be fully visible and tappable
+      await p.tap('#bLook'); await sleep(400);
+      const lm = await p.evaluate(() => { const m = document.getElementById('lookMenu'); if (!m || m.hidden) return { open: false }; const r = m.getBoundingClientRect(); const b = m.querySelector('[data-look]').getBoundingClientRect();
+        const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { open: true, top: Math.round(r.top), h: Math.round(r.height), tappable: !!(hit && m.contains(hit)) }; });
+      await shot(p, 'iphone-look-menu');
+      check('iPhone: the reading-look menu opens fully visible and tappable', lm.open && lm.top >= 0 && lm.h > 100 && lm.tappable, JSON.stringify(lm));
+      await p.tap('#bLook').catch(() => {}); await sleep(300);
       const s0 = await spread(p);
       const cdp = await pctx.newCDPSession(p);
       const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
