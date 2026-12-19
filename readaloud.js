@@ -68,6 +68,7 @@ function spawn(first) {
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
       if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
+      settle(slot.key, m.type === 'audio' ? m : null);
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
     }
@@ -81,6 +82,7 @@ function spawn(first) {
 function engineFailed(msg) {
   try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {}
   engine = 'error'; for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0;
+  for (const k of [...inflight.keys()]) settle(k, null);
   for (const it of S.list) if (!it.res) it.job = null;
   for (const r of waiting.values()) r(null); waiting.clear();
   S.playing = false; setPlayIcon(false);
@@ -105,17 +107,33 @@ function synth(text, now) {          // now: the sentence the listener is waitin
   const id = ++jobSeq, voice = opts.voice, speed = opts.speed, key = voice + '|' + speed + '|' + text;
   const p = new Promise(res => waiting.set(id, res));
   const o = { id, p }; p.then(r => { o.done = true; });
+  const give = r => { const f = waiting.get(id); if (f) { waiting.delete(id); f(r); } };
   const hit = memo.get(key);
-  if (hit) { memo.delete(key); memo.set(key, hit); waiting.get(id)(hit); waiting.delete(id); return o; }
-  const job = { id, text, voice, speed, key };
-  // said before (here or in an earlier visit)? then it plays at once, even before the voice has loaded
-  sayCache.get(key).then(r => {
-    if (!waiting.has(id)) return;                      // no longer wanted
-    if (r) { remember1(key, r); const f = waiting.get(id); waiting.delete(id); f(r); return; }
-    jobs[now ? 'unshift' : 'push'](job); dispatch();
-  });
+  if (hit) { memo.delete(key); memo.set(key, hit); give(hit); return o; }
+  // the same words already on their way (made ahead before Listen was pressed, say): wait for those
+  const prev = inflight.get(key);
+  if (prev) {
+    if (now) { const q = jobs.findIndex(j => j.key === key); if (q > 0) jobs.unshift(jobs.splice(q, 1)[0]); }
+    prev.p.then(r => { if (!waiting.has(id)) return; if (r) give(r); else queue(); });
+    return o;
+  }
+  queue();
   return o;
+  function queue() {
+    const job = { id, text, voice, speed, key };
+    if (!inflight.has(key)) { let done; const ip = new Promise(r => { done = r; }); inflight.set(key, { p: ip, done }); }
+    // said before (here or in an earlier visit)? then it plays at once, even before the voice has loaded
+    sayCache.get(key).then(r => {
+      if (!waiting.has(id)) { if (!jobs.some(j => j.key === key) && !pool.some(x => x.key === key && x.busy)) settle(key, null); return; }   // no longer wanted
+      if (r) { remember1(key, r); give(r); settle(key, r); return; }
+      jobs[now ? 'unshift' : 'push'](job); dispatch();
+    });
+  }
 }
+// words being made right now, by what they are (voice, speed, text): a second ask for the same words waits for
+// that sound instead of making it again. Settled when the sound arrives, or with nothing if it is called off.
+const inflight = new Map();
+function settle(key, r) { const e = key && inflight.get(key); if (e) { inflight.delete(key); e.done(r); } }
 // ---------- what was said, kept: the last few dozen sentences, in memory and in the browser ----------
 const memo = new Map();
 function remember1(key, r) { memo.set(key, r); while (memo.size > 40) memo.delete(memo.keys().next().value); }
@@ -144,7 +162,7 @@ const sayCache = (() => {
 function drop(it) {
   if (!it.job || it.res) return;
   const q = jobs.findIndex(j => j.id === it.job.id);
-  if (q >= 0) jobs.splice(q, 1);
+  if (q >= 0) settle(jobs.splice(q, 1)[0].key, null);
   const r = waiting.get(it.job.id); waiting.delete(it.job.id); if (r) r(null);
   it.job = null;
 }
@@ -156,10 +174,11 @@ function freeStale() {
     if (!slot.busy || waiting.has(slot.busy)) continue;
     const left = slot.busyLen * (pace.mpc || 60) - (performance.now() - slot.busyAt);
     if (left < pace.start * 1.2) continue;          // nearly done: quicker to let it finish
-    slot.w.terminate(); pool.splice(pool.indexOf(slot), 1); spawn(false);
+    settle(slot.key, null); slot.w.terminate(); pool.splice(pool.indexOf(slot), 1); spawn(false);
   }
 }
 function cancelAll() {
+  for (const j of jobs) settle(j.key, null);
   jobs.length = 0;
   for (const r of waiting.values()) r(null); waiting.clear();
 }
@@ -738,6 +757,12 @@ requestAnimationFrame(tick);
 
 // ---------- controls ----------
 const barEl = $('listenBar');
+// whatever is folded away can't be reached with Tab or by a screen reader either
+function setInert() {
+  barEl.inert = !S.on;
+  for (const el of document.querySelectorAll('#bottom .bar > :is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound)')) el.inert = S.on;
+}
+setInert();
 // a small note floats above the toolbar only when there is something to say (the voice downloading, a picture)
 let hintT = 0, loadMsg = '', loadRing = null;
 function status(t, o = {}) {
@@ -767,6 +792,7 @@ function info() {
 function switchDevice(d) {
   store.set('mag.ttsDevice', d); WANT_DEVICE = d;
   for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0; engine = 'off';
+  for (const k of [...inflight.keys()]) settle(k, null);
   for (const r of waiting.values()) r(null); waiting.clear();
   memo.clear(); pace.mpc = 0;
   info(); startEngine(); restartHere();
@@ -782,7 +808,7 @@ function open() {
   // the voice has crashed this browser more than once: say so first; pressing Listen again still tries
   if (CRASHES >= 2 && !warned && engine === 'off') { warned = true; flashNote('Last time the voice needed more memory than this browser allows. Press Listen again to try anyway.'); return; }
   if (!MAG.text) { flashNote('There is no text in this one for the voice to read.'); return; }
-  S.on = true; document.body.classList.add('listening'); store.set('mag.ttsUsed', '1');
+  S.on = true; document.body.classList.add('listening'); store.set('mag.ttsUsed', '1'); setInert();
   startEngine();
   if (engine === 'loading') { status(loadMsg); ring(loadRing != null ? 'prog' : 'spin', loadRing); }
   let at = null; try { at = JSON.parse(store.get('mag.listen.' + MAG.id) || 'null'); } catch (e) {}
@@ -791,7 +817,7 @@ function open() {
 function close() {
   S.on = false; S.playing = false; resetList(); clearMarks();
   if (mediaEl) mediaEl.pause();
-  document.body.classList.remove('listening'); setPlayIcon(false); setMenu(false); status(''); ring('');
+  document.body.classList.remove('listening'); setInert(); setPlayIcon(false); setMenu(false); status(''); ring('');
 }
 function play(at) {
   audio().resume();
