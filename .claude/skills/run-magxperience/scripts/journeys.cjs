@@ -228,7 +228,7 @@ function watchConsole(page, tag) {
     }
 
     if (ONLY.includes('listen')) {
-      log('— listen: read aloud, then switch voice mid-sentence (first run downloads ~90 MB voice)');
+      log('— listen: read aloud, then switch voice mid-sentence (first run loads the 113 MB voice from voice/)');
       await goHome(page); await page.keyboard.press('ArrowRight'); await settled(page);
       await page.keyboard.press('a'); await sleep(1500); await shot(page, 'listen-starting');
       const t0 = Date.now();

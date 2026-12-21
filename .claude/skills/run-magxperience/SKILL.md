@@ -19,10 +19,10 @@ So every change is checked by **walking the app the way a reader would** and kee
 
 - Needs node 18+, npm, python3, git, curl, and ffmpeg (for mp4 videos). Installs Playwright
   and its Chromium into the gitignored `.tools/` unless node can already find Playwright.
-- Copies pdf.js 6.5.438, kokoro-js 1.2.1 and its ONNX runtime from the npm registry into
-  the gitignored `pdfjs/` and `vendor/`. On `localhost` the app loads these instead of
-  `cdn.jsdelivr.net`, which sandboxed containers usually can't reach. If you bump a version
-  in `pdfimport.js` or `tts-worker.js`, bump it in `setup.sh` too.
+- Copies pdf.js 6.5.438 from the npm registry into the gitignored `pdfjs/`. On `localhost` the app
+  loads it instead of `cdn.jsdelivr.net`, which sandboxed containers usually can't reach. If you bump
+  the version in `pdfimport.js`, bump it in `setup.sh` too. The voice engine and model are in the
+  repo (`voice/`), so they need no setup.
 - **Verify with the owner's real documents** (project rule, 2026-12-19: made-up PDFs missed bugs that real
   ones showed). Setup copies them from the Claude project's shared folder `/mnt/project-files/verify-docs/`
   (or `$MAGX_DOCS`) into the gitignored `test-pdfs/real/`:
@@ -37,8 +37,7 @@ So every change is checked by **walking the app the way a reader would** and kee
 - Also writes synthetic PDFs (`test-magazine.pdf` 24 pp, `test-book.pdf` 174 pp, original text)
   and a second arXiv paper. Use them with `--synthetic` for quick checks or where the real files
   can't be had. They are not enough to verify a PR.
-- The voice model (~90 MB) downloads from huggingface.co on the first Listen run, then
-  comes from the browser cache in `test-output/.profile`.
+- The voice (`voice/`, 113 MB) is served by the local server itself on the first Listen run.
 
 ## 2. Serve
 
@@ -103,8 +102,9 @@ If you rename these in the app, update `journeys.cjs`:
 - The page curl needs WebGL; the driver launches Chromium with SwiftShader
   (`--use-angle=swiftshader`), so it works without a GPU. Screenshots are real frames.
 - The service worker only registers on https (or with `?sw`), so local runs never serve
-  stale files; but without it there is no cross-origin isolation, so the voice runs
-  single-threaded WASM. Voice timings here are a worst case.
+  stale files. `serve.py` sends the isolation headers itself, so the voice runs multi-threaded
+  like on GitHub Pages after the first visit. `MAGX_COEP=off serve.sh` gives the single-core
+  worst case (a first visit, before the service worker is installed).
 - Last-used voice is remembered per browser (`mag.voice`), so the listen journey switches
   to a voice different from the current one.
 - The voice menu stays open after a pick on purpose (to try several voices); the first Esc
