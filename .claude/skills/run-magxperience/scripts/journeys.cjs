@@ -405,6 +405,17 @@ function watchConsole(page, tag) {
         await shot(p, `fv-${tag}-toolbar`);
         const offs = g2.tools.filter(t => t.x0 < 0 || t.y0 < 0 || t.x1 > g2.vw + 0.5 || t.y1 > g2.vh + 0.5 || !t.ok).map(t => t.id);
         check(L(touchy ? 'tapping the handle brings the toolbar back, every tool on screen and tappable' : 'the mouse near the bottom brings the toolbar back, every tool on screen and tappable'), g2.chrome && g2.barOpacity > 0.95 && !offs.length && g2.tools.length >= 8, offs.length ? offs.join(', ') : `${g2.tools.length} tools`);
+        // a keyboard user tabbing into the toolbar keeps it out while a button there has focus
+        if (!touchy) {
+          await p.mouse.move(g1.vw / 2, g1.vh / 2); await sleep(4200);
+          await p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
+          await p.keyboard.press('Tab'); await sleep(300);
+          const inBar = await p.evaluate(() => document.getElementById('bottom').contains(document.activeElement));
+          await sleep(4200);
+          const kbKeep = await p.evaluate(() => document.body.classList.contains('chrome') && document.getElementById('bottom').contains(document.activeElement));
+          check(L('Tab into the toolbar shows it, and it stays while a button there has focus'), inBar && kbKeep, JSON.stringify({ inBar, after4s: kbKeep }));
+          await p.mouse.click(g1.vw / 2, g1.vh / 2); await p.mouse.move(g1.vw / 2, g1.vh - 40, { steps: 4 }); await sleep(600);
+        }
         // the look menu keeps it out while open
         if (touchy) { const b = await p.$eval('#bLook', e => { const q = e.getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; }); await tap(b[0], b[1]); } else await p.click('#bLook');
         await sleep(450);

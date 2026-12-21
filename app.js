@@ -757,10 +757,15 @@ function layoutFullView() {
   return true;
 }
 // the toolbar in full-height view
-let chromeT = 0, overBar = false;
+let chromeT = 0, overBar = false, kbNav = false;
+addEventListener('keydown', e => { if (e.key === 'Tab') kbNav = true; }, true);
+addEventListener('pointerdown', () => { kbNav = false; }, true);
 function chromeBusy() {
-  const lm = $('lookMenu'), lv = $('laVoices');
-  return (lm && !lm.hidden) || (lv && !lv.hidden) || document.body.classList.contains('listening') || anyPanel() || overBar;
+  const lm = $('lookMenu'), lv = $('laVoices'), ae = document.activeElement;
+  // a keyboard user tabbing through the toolbar keeps it out until focus leaves it (a button that merely
+  // kept focus after a click or a tap doesn't count)
+  const kb = kbNav && ae && ae !== document.body && $('bottom').contains(ae);
+  return (lm && !lm.hidden) || (lv && !lv.hidden) || document.body.classList.contains('listening') || anyPanel() || overBar || kb;
 }
 function showChrome(ms = 3000) {
   if (!fv.on) return;
@@ -788,6 +793,7 @@ addEventListener('pointermove', e => {
 // the voice's player lives in the toolbar: it comes out when Listen starts, and tucks away after it stops
 { let was = false; new MutationObserver(() => { const on = document.body.classList.contains('listening'); if (on !== was) { was = on; if (fv.on) showChrome(on ? 3000 : 1800); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] }); }
 addEventListener('focusin', e => { if (fv.on && e.target.closest && e.target.closest('#bottom')) showChrome(); });
+addEventListener('focusout', e => { if (fv.on && kbNav && !(e.relatedTarget && $('bottom').contains(e.relatedTarget))) showChrome(1200); });
 function setFullView(on, fromKey) {
   fv.on = !!on;
   try { localStorage.setItem('mag.fullview', fv.on ? '1' : '0'); } catch (e) {}
