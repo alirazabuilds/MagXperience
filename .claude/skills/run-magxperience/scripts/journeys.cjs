@@ -125,6 +125,9 @@ function watchConsole(page, tag) {
   const errLaptop = watchConsole(page, 'laptop');
   try {
     await page.goto(URL0, { waitUntil: 'domcontentloaded' });
+    // the test profile is reused between runs: a run cut short while the voice was loading must not count as a
+    // crash of the voice in the next run (the app then waits for a second press of Listen)
+    await page.evaluate(() => { for (const k of ['mag.ttsLoad', 'mag.ttsCrashes', 'mag.ttsSafe']) localStorage.removeItem(k); });
 
     if (ONLY.includes('import')) {
       log('— import: magazine, book and papers through the shelf’s file picker');
@@ -458,6 +461,7 @@ function watchConsole(page, tag) {
         check(L('V again brings back the normal toolbar and strip'), g3.mode === 'off' && (g3.strip || g0.strip === false) && Math.abs((g3.box.y1 - g3.box.y0) - h0) < 3, `${g3.mode}, page height ${Math.round(g3.box.y1 - g3.box.y0)} px`);
       } catch (e) { check(L('ran to the end'), false, e.stack.split('\n').slice(0, 3).join(' | ')); }
       await p.evaluate(() => localStorage.setItem('mag.fullview', '0')).catch(() => {});
+      await p.goto('about:blank').catch(() => {});   // closes the reader properly, so a half-loaded voice isn't taken for a crash
       const v = p.video(); await p.close(); await fctx.close();
       try { fs.renameSync(await v.path(), path.join(OUT, `fullview-${tag}.webm`)); } catch (e) { log('video:', e.message); }
       errLaptop.push(...errs);
