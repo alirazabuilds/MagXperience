@@ -91,7 +91,6 @@ function load(want, safe) {
   loading = (async () => {
     const mod = await import(BASE + 'engine.js');
     const { KokoroTTS, env } = mod;
-    env.useBrowserCache = false;        // the service worker keeps voice/; no second copy
     env.allowLocalModels = false;
     env.backends.onnx.wasm.wasmPaths = { mjs: BASE + 'ort/ort-wasm-simd-threaded.asyncify.mjs', wasm: BASE + 'ort/ort-wasm-simd-threaded.asyncify.wasm' };
     // one engine using several cores when the page is cross-origin isolated (see sw.js), else one
@@ -100,6 +99,9 @@ function load(want, safe) {
     device = safe ? 'wasm' : await pickDevice(want);
     // low-memory devices, or after a crash: the smaller 8-bit model (slower, ~150 MB less memory)
     packed = !safe;
+    // the service worker keeps voice/, so no second copy; the 8-bit model comes from Hugging Face and is kept
+    // in the engine's own cache ("transformers-cache"), so it still loads offline
+    env.useBrowserCache = !packed;
     const opts = d => ({ dtype: packed ? 'fp32' : 'q8', device: d });
     try {
       tts = await KokoroTTS.from_pretrained(MODEL, opts(device));
