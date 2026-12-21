@@ -2,7 +2,7 @@
 // Walks MagXperience like a reader would, in a real (headless) Chromium, and writes proof:
 // screenshots, a video of each viewport, and report.md / report.json with pass/fail per check.
 //
-//   node journeys.cjs [--url http://localhost:8090/] [--only import,turns,guided,contents,listen,shelves,phone]
+//   node journeys.cjs [--url http://localhost:8090/] [--only import,turns,guided,contents,listen,shelves,phone,fullview]
 //                     [--out test-output/<stamp>] [--keep-library] [--headed]
 //
 // Needs: the app served on --url (scripts/serve.sh) and test PDFs in test-pdfs/ (scripts/setup.sh).
@@ -19,9 +19,10 @@ const { chromium, devices } = (() => {
   console.error('Playwright not found. Run .claude/skills/run-magxperience/scripts/setup.sh first.'); process.exit(2);
 })();
 const args = process.argv.slice(2);
+const arg_synth = args.includes('--synthetic');
 const arg = (k, d) => { const i = args.indexOf('--' + k); return i < 0 ? d : (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true); };
 const URL0 = String(arg('url', 'http://localhost:8090/'));
-const ALL = ['import', 'turns', 'guided', 'contents', 'listen', 'shelves', 'phone'];
+const ALL = ['import', 'turns', 'guided', 'contents', 'listen', 'shelves', 'phone', 'fullview'];
 const ONLY = arg('only') ? String(arg('only')).split(',') : ALL;
 const STAMP = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const OUT = path.resolve(ROOT, String(arg('out', `test-output/${STAMP}`)));
@@ -124,6 +125,9 @@ function watchConsole(page, tag) {
   const errLaptop = watchConsole(page, 'laptop');
   try {
     await page.goto(URL0, { waitUntil: 'domcontentloaded' });
+    // the test profile is reused between runs: a run cut short while the voice was loading must not count as a
+    // crash of the voice in the next run (the app then waits for a second press of Listen)
+    await page.evaluate(() => { for (const k of ['mag.ttsLoad', 'mag.ttsCrashes', 'mag.ttsSafe']) localStorage.removeItem(k); });
 
     if (ONLY.includes('import')) {
       log('— import: magazine, book and papers through the shelf’s file picker');
@@ -309,8 +313,10 @@ function watchConsole(page, tag) {
       // hidden inside the toolbar itself (a toolbar that scrolls sideways still hides buttons)
       const fits = await p.evaluate(() => { const b = document.querySelector('#bottom .bar'), r = b.getBoundingClientRect();
         const off = [...b.querySelectorAll('button, .folio')].filter(e => e.offsetParent && !e.hidden).filter(e => { const q = e.getBoundingClientRect(); return q.width && (q.left < r.left - 1 || q.right > r.right + 1); }).map(e => e.id || e.className);
-        return { page: document.scrollingElement.scrollWidth, screen: innerWidth, barLeft: Math.round(r.left), barRight: Math.round(r.right), barOverflow: b.scrollWidth - b.clientWidth, clipped: off }; });
-      check('iPhone: nothing spills off the side of the screen', fits.page <= fits.screen + 1 && fits.barLeft >= 0 && fits.barRight <= fits.screen + 1 && fits.barOverflow <= 1 && !fits.clipped.length, JSON.stringify(fits));
+        const vis = [...b.querySelectorAll('.tool, .folio')].filter(e => e.offsetParent && !e.closest('#listenBar')).map(e => [e.id || e.className, e.getBoundingClientRect()]).filter(([, q]) => q.width > 0);
+        const overlap = []; for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) { const [a, p] = vis[i], [c, q] = vis[j]; if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > 2 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 2) overlap.push(a + '/' + c); }
+        return { page: document.scrollingElement.scrollWidth, screen: innerWidth, barLeft: Math.round(r.left), barRight: Math.round(r.right), barOverflow: b.scrollWidth - b.clientWidth, clipped: off, overlap }; });
+      check('iPhone: nothing spills off the side of the screen, no buttons overlap', fits.page <= fits.screen + 1 && fits.barLeft >= 0 && fits.barRight <= fits.screen + 1 && fits.barOverflow <= 1 && !fits.clipped.length && !fits.overlap.length, JSON.stringify(fits));
       // the reading-look menu opens above the toolbar and must be fully visible and tappable
       await p.tap('#bLook'); await sleep(400);
       const lm = await p.evaluate(() => { const m = document.getElementById('lookMenu'); if (!m || m.hidden) return { open: false }; const r = m.getBoundingClientRect(); const b = m.querySelector('[data-look]').getBoundingClientRect();
@@ -335,6 +341,131 @@ function watchConsole(page, tag) {
     const phVid = p.video(); await p.close(); await pctx.close();
     try { fs.renameSync(await phVid.path(), path.join(OUT, 'iphone.webm')); } catch (e) { log('video:', e.message); }
     errLaptop.push(...errPhone);
+  }
+
+  // ---------------- full-height view on touch screens ----------------
+  if (ONLY.includes('fullview')) {
+    log('— full-height view (V) on a touch laptop, a tablet both ways round, and a phone on its side');
+    const screens = [
+      { tag: 'touch-laptop', viewport: { width: 1536, height: 864 }, hasTouch: true, deviceScaleFactor: 1, expect: 'rails' },
+      { tag: 'tablet-landscape', viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, expect: 'any' },
+      { tag: 'tablet-portrait', viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, expect: 'bar' },
+      { tag: 'phone-landscape', viewport: { width: 852, height: 393 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3, expect: 'rails' },
+    ];
+    for (const sc of screens) {
+      const { tag, expect, ...opts } = sc;
+      const fctx = await newContext({ ...opts, recordVideo: { dir: OUT, size: sc.viewport } });
+      const p = fctx.pages()[0] || await fctx.newPage();
+      const errs = watchConsole(p, tag);
+      const L = s => `Full view, ${tag.replace('-', ' ')}: ${s}`;
+      try {
+        await p.goto(URL0, { waitUntil: 'domcontentloaded' }); await sleep(1200);
+        await p.evaluate(() => localStorage.setItem('mag.fullview', '0'));
+        const k = await idsByKind(p);
+        const id = (k.magazine.find(m => (arg_synth ? /paperworks|test-magazine/i : /scientific|american|magazine-/i).test(m.title || '')) || k.magazine[0] || {}).id;
+        if (!id || !await openMag(p, id)) throw new Error('magazine did not open');
+        await goHome(p); await p.keyboard.press('ArrowRight'); await settled(p); await sleep(500);
+        const geo = () => p.evaluate(() => {
+          const R = window.__read, k = R.settledSpread(), [l, r] = R.pagesOfSpread(k);
+          const rc = (side) => { const w = R.pageRectWorld(side, [0, 0, 1, 1]), a = R.worldToScreen(w.x0, w.y0), b = R.worldToScreen(w.x1, w.y1); return { x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y) }; };
+          const pages = [l > 0 && rc(-1), r > 0 && rc(1)].filter(Boolean);
+          const box = { x0: Math.min(...pages.map(q => q.x0)), x1: Math.max(...pages.map(q => q.x1)), y0: Math.min(...pages.map(q => q.y0)), y1: Math.max(...pages.map(q => q.y1)) };
+          const vis = el => el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden';
+          const tools = [...document.querySelectorAll('#bottom .bar .tool, #bottom .bar .folio')].filter(vis).filter(e => document.body.classList.contains('listening') || !e.closest('#listenBar')).map(e => { const q = e.getBoundingClientRect(); const hit = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+            return { id: e.id || e.className, x0: q.left, x1: q.right, y0: q.top, y1: q.bottom, w: q.width, h: q.height, ok: !!hit && (hit === e || e.contains(hit)) }; });
+          const b = document.body.classList;
+          return { mode: b.contains('rails') ? 'rails' : b.contains('fvbar') ? 'bar' : b.contains('fv') ? 'fv?' : 'off', box, tools, vw: innerWidth, vh: innerHeight,
+            strip: vis(document.getElementById('strip')), top: vis(document.querySelector('#top .mast')), zoom: R.view.zoomTarget };
+        });
+        const g0 = await geo();
+        await shot(p, `fv-${tag}-before`);
+        await p.keyboard.press('v'); await sleep(900);
+        const g1 = await geo();
+        await notBlank(p, `fv-${tag}-on`, L('pages drawn'));
+        const h0 = g0.box.y1 - g0.box.y0, h1 = g1.box.y1 - g1.box.y0;
+        check(L(`tools move ${expect === 'any' ? 'beside or below the pages' : expect === 'rails' ? 'to rails at the sides' : 'below the pages (tall screen)'}`), g1.mode === expect || (expect === 'any' && /rails|bar/.test(g1.mode)), g1.mode);
+        check(L('masthead and thumbnail strip are gone'), !g1.strip && !g1.top);
+        check(L('pages are bigger than in the normal view'), h1 > h0 * 1.04, `page height ${Math.round(h0)} → ${Math.round(h1)} px of ${g1.vh}`);
+        if (g1.mode === 'rails') check(L('pages run from the top of the screen to the bottom'), g1.box.y0 <= 12 && g1.box.y1 >= g1.vh - 12, `top ${Math.round(g1.box.y0)} px, bottom ${Math.round(g1.vh - g1.box.y1)} px from the edge`);
+        const over = g1.tools.filter(t => t.x1 > g1.box.x0 + 1 && t.x0 < g1.box.x1 - 1 && t.y1 > g1.box.y0 + 1 && t.y0 < g1.box.y1 - 1).map(t => t.id);
+        check(L('no tool covers the pages'), !over.length, over.join(', '));
+        const offs = g1.tools.filter(t => t.x0 < 0 || t.y0 < 0 || t.x1 > g1.vw + 0.5 || t.y1 > g1.vh + 0.5 || !t.ok).map(t => t.id);
+        check(L('every tool is on screen and tappable'), !offs.length && g1.tools.length >= 8, offs.length ? offs.join(', ') : `${g1.tools.length} tools`);
+        if (g1.mode === 'rails') { const small = g1.tools.filter(t => /tool/.test(t.id) || t.id.startsWith('b')).filter(t => t.id !== 'folio' && (t.w < 36 || t.h < 36)).map(t => `${t.id} ${Math.round(t.w)}×${Math.round(t.h)}`);
+          check(L('buttons are big enough for a finger (36 px or more)'), !small.length, small.join(', ')); }
+        // the look menu opens beside the rail, fully on screen
+        await p.tap('#bLook'); await sleep(450);
+        const lm = await p.evaluate(() => { const m = document.getElementById('lookMenu'); if (m.hidden) return { open: false }; const r = m.getBoundingClientRect(); const b = m.querySelectorAll('[data-look]')[1].getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return { open: true, x0: Math.round(r.left), y0: Math.round(r.top), x1: Math.round(r.right), y1: Math.round(r.bottom), tappable: !!hit && m.contains(hit) }; });
+        await shot(p, `fv-${tag}-look-menu`);
+        check(L('reading-look menu opens fully on screen'), lm.open && lm.x0 >= 0 && lm.y0 >= 0 && lm.x1 <= g1.vw && lm.y1 <= g1.vh && lm.tappable, JSON.stringify(lm));
+        await p.tap('#bLook'); await sleep(300);
+        // touch: pinch open between two fingers, and the spot between them stays put
+        const cdp = await fctx.newCDPSession(p);
+        const tp = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, i) => ({ x: q[0], y: q[1], id: i })) });
+        const cx = (g1.box.x0 + g1.box.x1) / 2 + (g1.box.x1 - g1.box.x0) * 0.22, cy = (g1.box.y0 + g1.box.y1) / 2;
+        const worldAt = () => p.evaluate(([x, y]) => { const R = window.__read, v = R.view; const nx = x / v.vw * 2 - 1, ny = 1 - y / v.vh * 2; return { x: (nx - v.tx) / v.zoom, y: (ny - v.ty) / v.zoom }; }, [cx, cy]);
+        const w0 = await worldAt();
+        await tp('touchStart', [[cx - 30, cy], [cx + 30, cy]]);
+        for (let i = 1; i <= 14; i++) { const d = 30 + i * 4.5; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
+        await sleep(150);
+        const zMid = await p.evaluate(() => window.__read.view.zoom);
+        const w1 = await worldAt();
+        await shot(p, `fv-${tag}-pinch`);
+        await tp('touchEnd', []); await sleep(500);
+        const drift = Math.hypot(w1.x - w0.x, w1.y - w0.y);
+        check(L('pinching open zooms in around the fingers'), zMid > 2.5 && drift < 0.02, `zoom ${zMid.toFixed(2)}×, the spot between the fingers moved ${drift.toFixed(3)} (screen units)`);
+        // two fingers dragging while zoomed move the page
+        const t0x = await p.evaluate(() => window.__read.view.tx);
+        await tp('touchStart', [[cx - 60, cy], [cx + 60, cy]]);
+        for (let i = 1; i <= 8; i++) { await tp('touchMove', [[cx - 60 - i * 15, cy], [cx + 60 - i * 15, cy]]); await sleep(20); }
+        await tp('touchEnd', []); await sleep(400);
+        const t1x = await p.evaluate(() => window.__read.view.tx);
+        check(L('two fingers drag the zoomed page around'), Math.abs(t1x - t0x) > 0.05, `pan ${t0x.toFixed(2)} → ${t1x.toFixed(2)}`);
+        // pinch closed goes back to the whole spread
+        await tp('touchStart', [[cx - 170, cy], [cx + 170, cy]]);
+        for (let i = 1; i <= 14; i++) { const d = 170 - i * 11; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
+        await tp('touchEnd', []); await sleep(900);
+        const zBack = await p.evaluate(() => window.__read.view.zoomTarget);
+        check(L('pinching closed goes back to the whole spread'), zBack <= 1.001, `zoom ${zBack.toFixed(2)}×`);
+        // double tap zooms in, double tap again comes back
+        const tap = async (x, y) => { await tp('touchStart', [[x, y]]); await sleep(40); await tp('touchEnd', []); };
+        await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
+        const zDbl = await p.evaluate(() => window.__read.view.zoomTarget);
+        await shot(p, `fv-${tag}-double-tap`);
+        await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
+        const zDbl2 = await p.evaluate(() => window.__read.view.zoomTarget);
+        check(L('double tap zooms in, a second double tap comes back'), zDbl > 1.3 && zDbl2 <= 1.001, `${zDbl.toFixed(2)}× → ${zDbl2.toFixed(2)}×`);
+        // swipe the page over with a finger
+        const s0 = await spread(p);
+        const gx = g1.box.x1 - (g1.box.x1 - g1.box.x0) * 0.04, gy = cy + 40;
+        await tp('touchStart', [[gx, gy]]);
+        for (let i = 1; i <= 12; i++) { await tp('touchMove', [[gx - (g1.box.x1 - g1.box.x0) * 0.6 * i / 12, gy - 10 * i / 12]]); await sleep(16); }
+        await tp('touchEnd', []); await settled(p); await sleep(500);
+        check(L('swiping turns the page'), (await spread(p)) > s0, `${s0} → ${await spread(p)}`);
+        // listening: the player opens in the rail (or bar), on screen, clear of the pages
+        await p.keyboard.press('a'); await sleep(1500);
+        const pl = await p.evaluate(() => { const b = document.getElementById('laPlay').getBoundingClientRect(), v = document.getElementById('laVoiceBtn').getBoundingClientRect(); return { on: document.body.classList.contains('listening'), play: [b.left, b.top, b.right, b.bottom].map(Math.round), voice: [v.left, v.top, v.right, v.bottom].map(Math.round) }; });
+        await shot(p, `fv-${tag}-listen`);
+        const inside = r => r[0] >= 0 && r[1] >= 0 && r[2] <= g1.vw && r[3] <= g1.vh && r[2] - r[0] > 20;
+        const clear = r => g1.mode !== 'rails' || r[2] <= g1.box.x0 + 1 || r[0] >= g1.box.x1 - 1;
+        check(L('the Listen player shows on screen, beside the pages'), pl.on && inside(pl.play) && inside(pl.voice) && clear(pl.play) && clear(pl.voice), JSON.stringify(pl));
+        await p.keyboard.press('Escape'); await sleep(300); await p.keyboard.press('Escape'); await sleep(500);
+        // it stays on after a reload, and V puts the normal view back
+        await p.reload({ waitUntil: 'domcontentloaded' }); await waitFor(p, () => window.__ready === true, null, 60000); await sleep(800);
+        const g2 = await geo();
+        check(L('stays on after reopening'), g2.mode === g1.mode, g2.mode);
+        await p.keyboard.press('v'); await sleep(800);
+        const g3 = await geo();
+        await shot(p, `fv-${tag}-off`);
+        check(L('V again brings back the normal toolbar and strip'), g3.mode === 'off' && (g3.strip || g0.strip === false) && Math.abs((g3.box.y1 - g3.box.y0) - h0) < 3, `${g3.mode}, page height ${Math.round(g3.box.y1 - g3.box.y0)} px`);
+      } catch (e) { check(L('ran to the end'), false, e.stack.split('\n').slice(0, 3).join(' | ')); }
+      await p.evaluate(() => localStorage.setItem('mag.fullview', '0')).catch(() => {});
+      await p.goto('about:blank').catch(() => {});   // closes the reader properly, so a half-loaded voice isn't taken for a crash
+      const v = p.video(); await p.close(); await fctx.close();
+      try { fs.renameSync(await v.path(), path.join(OUT, `fullview-${tag}.webm`)); } catch (e) { log('video:', e.message); }
+      errLaptop.push(...errs);
+    }
   }
 
   check('No uncaught errors in the browser console', errLaptop.length === 0, errLaptop.slice(0, 5).join(' || '));
