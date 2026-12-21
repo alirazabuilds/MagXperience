@@ -742,7 +742,47 @@ function afterSettle() { updateUI(); pumpLoads(); saveSpot(); if (!pointer.down)
 const view = { vw: 1, vh: 1, dpr: 1, s: 1, D: 4, cy: 0, f: 1, aspect: 1, zoom: 1, zoomTarget: 1, tx: 0, ty: 0, txT: 0, tyT: 0, offset: 0, offsetV: 0, mvp: new Float32Array(16) };
 const FOV = 30 * Math.PI / 180;
 const MARGIN = { top: 52, bottom: 132, side: 56 };
+// Full-height view (V): no masthead or thumbnail strip, the pages run from the top of the screen to the bottom,
+// and the tools go wherever the empty space is: two side rails beside a landscape spread (where a tablet or
+// touch-laptop reader's thumbs are), or the bar below the pages when the screen is tall and narrow.
+const fv = { on: false, mode: 'rails', fs: false };
+try { fv.on = localStorage.getItem('mag.fullview') === '1'; } catch (e) {}
+function layoutFullView() {
+  const b = document.body;
+  if (!fv.on) { b.classList.remove('fv', 'rails', 'fvbar'); return false; }
+  const vw = innerWidth, vh = innerHeight, short = vh < 560;
+  const pad = short ? 6 : 10, railSpace = 10 + (short ? 46 : 54) + 10, barSpace = (vw <= 560 ? 44 + 8 : 48 + 14) + 8;
+  const sRails = Math.min((vw - 2 * railSpace) / (2 * PAGE_W), (vh - 2 * pad) / PAGE_H);
+  const sBar = Math.min((vw - 2 * 14) / (2 * PAGE_W), (vh - pad - barSpace) / PAGE_H);
+  fv.mode = sRails >= sBar * 0.995 ? 'rails' : 'bar';
+  b.classList.add('fv'); b.classList.toggle('rails', fv.mode === 'rails'); b.classList.toggle('fvbar', fv.mode === 'bar');
+  MARGIN.top = pad;
+  MARGIN.bottom = fv.mode === 'rails' ? pad : barSpace;
+  MARGIN.side = fv.mode === 'rails' ? railSpace : 14;
+  return true;
+}
+function setFullView(on, fromKey) {
+  fv.on = !!on;
+  try { localStorage.setItem('mag.fullview', fv.on ? '1' : '0'); } catch (e) {}
+  $('bView').setAttribute('aria-pressed', String(fv.on));
+  $('lookMenu').hidden = true;
+  // full height means the browser's own bars go too, where the browser allows it (not on iPhone)
+  try {
+    const fsOn = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    if (fv.on && !fsOn) { const el = document.documentElement, rq = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (rq) { const r = rq.call(el); fv.fs = true; if (r && r.catch) r.catch(() => { fv.fs = false; }); } }
+    else if (!fv.on && fsOn && fv.fs) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
+    if (!fv.on) fv.fs = false;
+  } catch (e) { fv.fs = false; }
+  MARGIN.side = 56;
+  resize();
+  if (guide.on) { guide.stops = stopsForSpread(guide.spread); applyStop(guide.stops[Math.min(guide.idx, guide.stops.length - 1)], 0.01); }
+  else setZoom(1, null, null, true);
+  updateUI();
+}
 function measureChrome() {
+  if (layoutFullView()) return;
+  MARGIN.side = 56;
   // the book fits between the masthead and the thumbnail strip, whatever their real size is
   const top = document.querySelector('#top .mast') || document.getElementById('top'), bottom = document.getElementById('bottom');
   if (top) { const r = top.getBoundingClientRect(); MARGIN.top = Math.max(36, Math.round(r.bottom + 16)); }
@@ -1386,7 +1426,46 @@ function endPeek() {
   for (const t of turns) if (t.mode === 'peek' && !t.peekOut) { t.peekOut = true; t.aim = { x: t.P0.x, y: t.P0.y }; }
 }
 
+// Touch: two fingers pinch-zoom around the point between them and drag the page around while they do,
+// exactly like a photo on a phone. The page under the fingers stays under the fingers.
+const touchPts = new Map();
+let pinch = null, lastTap = null, lastPtrType = 'mouse';
+const midOf = () => { const [a, b] = [...touchPts.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) }; };
+function startPinch() {
+  // a turn the first finger had started is taken back: the reader wanted to zoom, not turn
+  const t = pointer.turn;
+  if (t) { t.mode = 'release'; t.target = 'cancel'; t.stiff = 1.6; pointer.turn = null; updateUI(); }
+  endPeek(); dropPeeks();
+  if (swipe) swipe = null;
+  pointer.down = false; pointer.pan = false;
+  const m = midOf();
+  if (view.tween) { view.tween = null; view.zoomTarget = view.zoom; view.txT = view.tx; view.tyT = view.ty; }
+  view.panV = null;
+  // the spot of the page under the fingers, in unzoomed screen units: it is pinned to the fingers for the whole
+  // pinch, so even while the spread is held centred (it still fits the screen) nothing drifts once it can move
+  const nx = m.x / view.vw * 2 - 1, ny = 1 - m.y / view.vh * 2;
+  pinch = { d0: m.d, z0: view.zoomTarget, ax: (nx - view.tx) / view.zoom, ay: (ny - view.ty) / view.zoom };
+}
+function movePinch() {
+  const m = midOf();
+  const z = Math.max(1, Math.min(5, pinch.z0 * m.d / pinch.d0));
+  setZoom(z, m.x, m.y, true);
+  const nx = m.x / view.vw * 2 - 1, ny = 1 - m.y / view.vh * 2;
+  const [tx, ty] = clampPan(z, nx - z * pinch.ax, ny - z * pinch.ay);
+  view.tx = view.txT = tx; view.ty = view.tyT = ty; dirty = true;
+  setCursorClass('panning');
+}
+function endPinch() {
+  pinch = null;
+  if (view.zoomTarget < 1.1) setZoom(1); else { pumpLoads(); updateZoomUI(); }
+}
 canvas.addEventListener('pointerdown', e => {
+  lastPtrType = e.pointerType || 'mouse';
+  if (e.pointerType === 'touch') {
+    touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touchPts.size >= 2) { try { canvas.setPointerCapture(e.pointerId); } catch (er) {} if (touchPts.size === 2) startPinch(); return; }
+    if (pinch) return;
+  }
   if (e.button !== 0) return;
   canvas.setPointerCapture(e.pointerId);
   Object.assign(pointer, { down: true, id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, turn: null, pan: false, hist: [] });
@@ -1399,13 +1478,15 @@ canvas.addEventListener('pointerdown', e => {
   if (pk) { pk.mode = 'drag'; pk.aim = localOf(e.clientX, e.clientY, h.side); pointer.turn = pk; setCursorClass('grabbing'); }
 });
 canvas.addEventListener('pointermove', e => {
+  if (touchPts.has(e.pointerId)) { touchPts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pinch && touchPts.size >= 2) { movePinch(); return; } if (pinch) return; }
+  if (pointer.down && e.pointerId !== pointer.id) return;
   moveFake(e.clientX, e.clientY); wake();
-  if (!pointer.down) { pointer.x = e.clientX; pointer.y = e.clientY; hoverUpdate(e.clientX, e.clientY); return; }
+  if (!pointer.down) { if (e.pointerType === 'touch') return; pointer.x = e.clientX; pointer.y = e.clientY; hoverUpdate(e.clientX, e.clientY); return; }
   const dx = e.clientX - pointer.x, dy = e.clientY - pointer.y;
   pointer.x = e.clientX; pointer.y = e.clientY;
   const now = simNow;
   pointer.hist.push([now, e.clientX, e.clientY]); if (pointer.hist.length > 8) pointer.hist.shift();
-  if (Math.hypot(e.clientX - pointer.sx, e.clientY - pointer.sy) > 4) pointer.moved = true;
+  if (Math.hypot(e.clientX - pointer.sx, e.clientY - pointer.sy) > (e.pointerType === 'touch' ? 10 : 4)) pointer.moved = true;   // a fingertip wobbles more than a mouse
   if (pointer.pan) { panBy(dx, dy); return; }
   if (!pointer.turn && pointer.moved && pointer.hit) {
     const h = pointer.hit;
@@ -1428,8 +1509,18 @@ canvas.addEventListener('pointermove', e => {
   }
 });
 function endPointer(e) {
-  if (!pointer.down) return;
+  if (touchPts.delete(e.pointerId) && pinch) { if (touchPts.size < 2) endPinch(); return; }
+  if (!pointer.down || e.pointerId !== pointer.id) return;
   pointer.down = false; fakeCursor('hand', false);
+  // a double tap with a finger does what a double-click does (zoom into the column or the page, or back out)
+  if (e.pointerType === 'touch' && e.type === 'pointerup' && !pointer.moved && !pointer.turn) {
+    const now = simNow;
+    if (lastTap && now - lastTap.at < 400 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+      lastTap = null; pointer.pan = false; setCursorClass(view.zoomTarget > 1.01 ? 'pan' : '');
+      onDouble(e.clientX, e.clientY); return;
+    }
+    lastTap = { at: now, x: e.clientX, y: e.clientY };
+  }
   if (pointer.pan) {
     pointer.pan = false; setCursorClass('pan');
     if (!pointer.moved && followLinkAt(e.clientX, e.clientY)) return;
@@ -1481,6 +1572,11 @@ canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('pointerleave', () => { linkHover(null); if (!pointer.down) { endPeek(); $('hintL').classList.remove('show'); $('hintR').classList.remove('show'); } });
 canvas.addEventListener('dblclick', e => {
+  if (lastPtrType === 'touch') return;   // fingers: the double tap is caught in endPointer, so it isn't done twice
+  onDouble(e.clientX, e.clientY);
+});
+function onDouble(cx, cy) {
+  const e = { clientX: cx, clientY: cy };
   if (linkAt(e.clientX, e.clientY)) return;   // a double-click on a link is just a click
   // if the first click of this double-click started a turn, take it back: the reader wanted to zoom
   if (lastClickTurn && simNow - lastClickTurn.at < 450) {
@@ -1498,7 +1594,7 @@ canvas.addEventListener('dblclick', e => {
   if (view.zoomTarget > 1.01) { setZoom(1); return; }
   if (prefs.guided && guideAt(e.clientX, e.clientY)) return;
   zoomAtPoint(e.clientX, e.clientY);
-});
+}
 function zoomAtPoint(px, py) {
   const h = hitPage(px, py);
   if (!h) return false;
@@ -1577,6 +1673,7 @@ addEventListener('keydown', e => {
   else if (k === 'c' || k === 't') togglePanel('toc');
   else if (k === 'g') togglePanel('grid');
   else if (k === 'f') toggleFull();
+  else if (k === 'v') setFullView(!fv.on);
   else if (k === 'm') setLook(LOOKS[(LOOKS.indexOf(look.name) + 1) % LOOKS.length]);
   else if (k === 's') toggleSound();
   else if (k === 'a' && window.READ) { e.preventDefault(); READ.toggle(); }
@@ -1834,6 +1931,9 @@ $('bZoomIn').onclick = () => setZoom(view.zoomTarget * 1.5);
 $('bZoomOut').onclick = () => setZoom(view.zoomTarget / 1.5);
 $('bZoomReset').onclick = () => setZoom(1);
 $('bFull').onclick = toggleFull;
+$('bView').onclick = () => setFullView(!fv.on);
+$('bView').setAttribute('aria-pressed', String(fv.on));
+$('bLib2').onclick = () => { const b = $('bLib'); if (b) b.click(); };
 if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('bFull').hidden = true;   // iPhone Safari: pages can't go full screen
 $('bLook').onclick = e => { e.stopPropagation(); const m = $('lookMenu'); m.hidden = !m.hidden; $('bLook').setAttribute('aria-expanded', String(!m.hidden)); };
 $('lookMenu').addEventListener('click', e => { const b = e.target.closest('[data-look]'); if (!b) return; setLook(b.dataset.look); $('lookMenu').hidden = true; $('bLook').setAttribute('aria-expanded', 'false'); });
@@ -1980,6 +2080,6 @@ window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, world
 function setHighlight(h) { hl.on = !!h; if (h) { hl.bands = h.bands; hl.word = h.word; hl.a = h.a; hl.wa = h.wa; } dirty = true; wake(); }
 window.__read = { MAG, LAST, guide, view, turns, flip, worldToScreen, pageRectWorld, pagesOfSpread, targetSpread, settledSpread,
   stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel, setHighlight, figsFor, prefetchFigs,
-  busy: () => turns.length > 0 || pointer.down };
+  busy: () => turns.length > 0 || pointer.down, touches: () => ({ n: touchPts.size, pinch: !!pinch, down: pointer.down }) };
 { const s = document.createElement('script'); s.src = 'readaloud.js'; document.body.appendChild(s); }
 }

@@ -57,7 +57,7 @@ node .claude/skills/run-magxperience/scripts/journeys.cjs --keep-library --only 
 ```
 
 Journeys (`--only` takes a comma list): `import`, `turns`, `guided`, `contents`, `listen`,
-`shelves`, `phone`. `import` wipes the test browser profile and re-imports the three real documents (or the synthetic ones with `--synthetic`);
+`shelves`, `phone`, `fullview`. `import` wipes the test browser profile and re-imports the three real documents (or the synthetic ones with `--synthetic`);
 later runs can reuse it with `--keep-library`.
 
 | Journey | What a reader does | What is checked |
@@ -68,6 +68,7 @@ later runs can reuse it with `--keep-library`.
 | contents | C, picks an entry; G | Bookmarks show as contents; jump works; page grid opens |
 | listen | A, waits for the voice, opens the voice menu, picks another voice, Esc, Esc | Voice starts; words move; switch keeps the same sentence; no stray sentence in the old voice; Esc closes menu then stops. Time to switch is recorded (ℹ️), since it depends on the machine |
 | shelves | Opens the book and a paper, goes to the back cover, opens the library | Book has chapters; paper outline has numbered sections + "Figures and tables"; magazine shows under Finished |
+| fullview | Presses V on a touch laptop (1536×864), a tablet both ways round and a phone on its side; pinches open and closed, drags with two fingers, double taps, swipes, starts Listen, reloads, presses V again | Tools go to side rails or the bar (whichever gives bigger pages); pages bigger and, with rails, top to bottom; no tool covers the pages; every tool on screen, tappable and finger-sized; look menu on screen; the spot between the fingers stays under them; double tap in and out; swipe turns; Listen player on screen; remembered after reload; V restores the normal view |
 | phone | Same profile as an iPhone 15 (393×659 viewport, touch, DPR 3) | Library loads; magazine opens and is not black; nothing spills off the side; a thumb swipe on the page turns it; landscape isn't black |
 
 Every run also fails on uncaught console errors.
@@ -96,7 +97,7 @@ If you rename these in the app, update `journeys.cjs`:
 `pageRectWorld`, `worldToScreen`), `window.READ.state()` (`on`, `playing`, `idx`, `word`,
 `voice`, `device`), localStorage `mag.lib.v1` (library cache), element ids `#libFile`,
 `#lib [data-k]`, `#lib [data-f]`, `#tocList`, `#grid`, `#bNext`, `#bToc`, `#listenBar` (the player group inside the toolbar; `body.listening` while on),
-`#laVoiceBtn`, `#laVoices`, `#laVoiceList [data-v]`, `#bottom .bar`.
+`#laVoiceBtn`, `#laVoices`, `#laVoiceList [data-v]`, `#bottom .bar`, `#bView`, `#bLook`, `#lookMenu`, `#laPlay`, `#strip`, body classes `fv` / `rails` / `fvbar`, localStorage `mag.fullview`, `window.__read.view` (`zoom`, `zoomTarget`, `tx`, `ty`, `vw`, `vh`).
 
 ## Gotchas
 

@@ -770,7 +770,7 @@ const barEl = $('listenBar');
 // whatever is folded away can't be reached with Tab or by a screen reader either
 function setInert() {
   barEl.inert = !S.on;
-  for (const el of document.querySelectorAll('#bottom .bar > :is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound)')) el.inert = S.on;
+  for (const el of document.querySelectorAll('#bottom .bar :is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound)')) el.inert = S.on;
 }
 setInert();
 // a small note floats above the toolbar only when there is something to say (the voice downloading, a picture)
