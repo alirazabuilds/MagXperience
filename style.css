@@ -419,5 +419,7 @@ body.fv:is([data-look=antique],[data-look=candle],[data-look=news],.night) .fvha
 @media (max-width:560px){body:not(.fv) #bView{display:none}body.fv :is(#bFull,.prog,#bZoomIn,#bSound){display:none}}
 @media (prefers-reduced-motion:reduce){body.fv #bottom{transition:opacity .2s}}
 body.fv .lookmenu{max-height:calc(100vh - 86px);overflow-y:auto}
+/* the voice menu too: on a phone held sideways its eight voices and the speed slider are taller than the screen */
+.lamenu{max-height:calc(100vh - 86px);overflow-y:auto;overscroll-behavior:contain}
 /* between phone and laptop widths (tablets upright, small windows) the labels go so the whole bar fits */
 @media (max-width:1040px){.bar .tool span,.prog{display:none}}
