@@ -742,25 +742,58 @@ function afterSettle() { updateUI(); pumpLoads(); saveSpot(); if (!pointer.down)
 const view = { vw: 1, vh: 1, dpr: 1, s: 1, D: 4, cy: 0, f: 1, aspect: 1, zoom: 1, zoomTarget: 1, tx: 0, ty: 0, txT: 0, tyT: 0, offset: 0, offsetV: 0, mvp: new Float32Array(16) };
 const FOV = 30 * Math.PI / 180;
 const MARGIN = { top: 52, bottom: 132, side: 56 };
-// Full-height view (V): no masthead or thumbnail strip, the pages run from the top of the screen to the bottom,
-// and the tools go wherever the empty space is: two side rails beside a landscape spread (where a tablet or
-// touch-laptop reader's thumbs are), or the bar below the pages when the screen is tall and narrow.
-const fv = { on: false, mode: 'rails', fs: false };
+// Full-height view (V): the pages fill the screen with only a thin margin (no masthead, no thumbnail strip). The
+// usual floating toolbar stays at the bottom, over the pages, and tucks itself away; it comes back when the mouse
+// nears the bottom of the screen or a finger taps the bottom edge, and tucks away again when left alone.
+const fv = { on: false, fs: false };
 try { fv.on = localStorage.getItem('mag.fullview') === '1'; } catch (e) {}
 function layoutFullView() {
   const b = document.body;
-  if (!fv.on) { b.classList.remove('fv', 'rails', 'fvbar'); return false; }
-  const vw = innerWidth, vh = innerHeight, short = vh < 560;
-  const pad = short ? 6 : 10, railSpace = 10 + (short ? 46 : 54) + 10, barSpace = (vw <= 560 ? 44 + 8 : 48 + 14) + 8;
-  const sRails = Math.min((vw - 2 * railSpace) / (2 * PAGE_W), (vh - 2 * pad) / PAGE_H);
-  const sBar = Math.min((vw - 2 * 14) / (2 * PAGE_W), (vh - pad - barSpace) / PAGE_H);
-  fv.mode = sRails >= sBar * 0.995 ? 'rails' : 'bar';
-  b.classList.add('fv'); b.classList.toggle('rails', fv.mode === 'rails'); b.classList.toggle('fvbar', fv.mode === 'bar');
-  MARGIN.top = pad;
-  MARGIN.bottom = fv.mode === 'rails' ? pad : barSpace;
-  MARGIN.side = fv.mode === 'rails' ? railSpace : 14;
+  if (!fv.on) { b.classList.remove('fv', 'chrome'); UI.bottom = 78; return false; }
+  const pad = innerHeight < 560 ? 6 : 10;
+  b.classList.add('fv');
+  MARGIN.top = pad; MARGIN.bottom = pad; MARGIN.side = pad;
+  UI.bottom = 24;   // guided reading can use the bottom of the screen too
   return true;
 }
+// the toolbar in full-height view
+let chromeT = 0, overBar = false, kbNav = false;
+addEventListener('keydown', e => { if (e.key === 'Tab') kbNav = true; }, true);
+addEventListener('pointerdown', () => { kbNav = false; }, true);
+function chromeBusy() {
+  const lm = $('lookMenu'), lv = $('laVoices'), ae = document.activeElement;
+  // a keyboard user tabbing through the toolbar keeps it out until focus leaves it (a button that merely
+  // kept focus after a click or a tap doesn't count)
+  const kb = kbNav && ae && ae !== document.body && $('bottom').contains(ae);
+  return (lm && !lm.hidden) || (lv && !lv.hidden) || document.body.classList.contains('listening') || anyPanel() || overBar || kb;
+}
+function showChrome(ms = 3000) {
+  if (!fv.on) return;
+  document.body.classList.add('chrome');
+  clearTimeout(chromeT); chromeT = setTimeout(hideChrome, ms);
+}
+function hideChrome(force) {
+  clearTimeout(chromeT);
+  if (!fv.on) return;
+  const listening = document.body.classList.contains('listening');
+  if ((!force || listening) && chromeBusy()) { chromeT = setTimeout(hideChrome, 1500); return; }
+  $('lookMenu').hidden = true; $('bLook').setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('chrome');
+}
+const chromeZone = () => Math.max(72, Math.min(130, innerHeight * 0.12));   // the strip of screen the toolbar lives in
+addEventListener('pointermove', e => {
+  if (!fv.on || e.pointerType === 'touch') return;
+  if (e.clientY > innerHeight - chromeZone()) showChrome();
+}, { passive: true });
+{ const bot = $('bottom');
+  bot.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') overBar = true; });
+  bot.addEventListener('pointerleave', () => { overBar = false; });
+  // a finger using the toolbar keeps it out a while longer
+  bot.addEventListener('pointerdown', () => { if (fv.on) showChrome(4000); }); }
+// the voice's player lives in the toolbar: it comes out when Listen starts, and tucks away after it stops
+{ let was = false; new MutationObserver(() => { const on = document.body.classList.contains('listening'); if (on !== was) { was = on; if (fv.on) showChrome(on ? 3000 : 1800); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] }); }
+addEventListener('focusin', e => { if (fv.on && e.target.closest && e.target.closest('#bottom')) showChrome(); });
+addEventListener('focusout', e => { if (fv.on && kbNav && !(e.relatedTarget && $('bottom').contains(e.relatedTarget))) showChrome(1200); });
 function setFullView(on, fromKey) {
   fv.on = !!on;
   try { localStorage.setItem('mag.fullview', fv.on ? '1' : '0'); } catch (e) {}
@@ -776,6 +809,7 @@ function setFullView(on, fromKey) {
   } catch (e) { fv.fs = false; }
   MARGIN.side = 56;
   resize();
+  if (fv.on) showChrome(2200); else document.body.classList.remove('chrome');
   if (guide.on) { guide.stops = stopsForSpread(guide.spread); applyStop(guide.stops[Math.min(guide.idx, guide.stops.length - 1)], 0.01); }
   else setZoom(1, null, null, true);
   updateUI();
@@ -1520,6 +1554,13 @@ function endPointer(e) {
       onDouble(e.clientX, e.clientY); return;
     }
     lastTap = { at: now, x: e.clientX, y: e.clientY };
+    // full-height view: a tap on the bottom edge, or on the desk beside the pages, brings the toolbar back;
+    // a tap anywhere else puts it away again
+    if (fv.on) {
+      const desk = !hitPage(e.clientX, e.clientY) && !turnZone(e.clientX, e.clientY) && view.zoomTarget <= 1.01;
+      if (e.clientY > innerHeight - 56 || desk) { if (desk && document.body.classList.contains('chrome')) hideChrome(true); else showChrome(); return; }
+      if (document.body.classList.contains('chrome')) hideChrome(true);
+    }
   }
   if (pointer.pan) {
     pointer.pan = false; setCursorClass('pan');
@@ -1934,6 +1975,7 @@ $('bFull').onclick = toggleFull;
 $('bView').onclick = () => setFullView(!fv.on);
 $('bView').setAttribute('aria-pressed', String(fv.on));
 $('bLib2').onclick = () => { const b = $('bLib'); if (b) b.click(); };
+$('fvHandle').onclick = () => showChrome();
 if (!document.fullscreenEnabled && !document.webkitFullscreenEnabled) $('bFull').hidden = true;   // iPhone Safari: pages can't go full screen
 $('bLook').onclick = e => { e.stopPropagation(); const m = $('lookMenu'); m.hidden = !m.hidden; $('bLook').setAttribute('aria-expanded', String(!m.hidden)); };
 $('lookMenu').addEventListener('click', e => { const b = e.target.closest('[data-look]'); if (!b) return; setLook(b.dataset.look); $('lookMenu').hidden = true; $('bLook').setAttribute('aria-expanded', 'false'); });

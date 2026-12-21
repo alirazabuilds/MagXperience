@@ -343,17 +343,20 @@ function watchConsole(page, tag) {
     errLaptop.push(...errPhone);
   }
 
-  // ---------------- full-height view on touch screens ----------------
+  // ---------------- full-height view (V): pages fill the screen, the toolbar tucks away ----------------
   if (ONLY.includes('fullview')) {
-    log('— full-height view (V) on a touch laptop, a tablet both ways round, and a phone on its side');
+    log('— full-height view (V): a mouse laptop, the installed app, a touch laptop, a tablet both ways round, a phone on its side');
     const screens = [
-      { tag: 'touch-laptop', viewport: { width: 1536, height: 864 }, hasTouch: true, deviceScaleFactor: 1, expect: 'rails' },
-      { tag: 'tablet-landscape', viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, expect: 'any' },
-      { tag: 'tablet-portrait', viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, expect: 'bar' },
-      { tag: 'phone-landscape', viewport: { width: 852, height: 393 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3, expect: 'rails' },
+      { tag: 'laptop-mouse', viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
+      { tag: 'installed-app', viewport: { width: 1536, height: 1000 }, deviceScaleFactor: 1.25, hasTouch: true },
+      { tag: 'touch-laptop', viewport: { width: 1536, height: 864 }, hasTouch: true, deviceScaleFactor: 1 },
+      { tag: 'tablet-landscape', viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
+      { tag: 'tablet-portrait', viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
+      { tag: 'phone-landscape', viewport: { width: 852, height: 393 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 },
     ];
     for (const sc of screens) {
-      const { tag, expect, ...opts } = sc;
+      const { tag, ...opts } = sc;
+      const touchy = !!sc.hasTouch;
       const fctx = await newContext({ ...opts, recordVideo: { dir: OUT, size: sc.viewport } });
       const p = fctx.pages()[0] || await fctx.newPage();
       const errs = watchConsole(p, tag);
@@ -372,93 +375,118 @@ function watchConsole(page, tag) {
           const box = { x0: Math.min(...pages.map(q => q.x0)), x1: Math.max(...pages.map(q => q.x1)), y0: Math.min(...pages.map(q => q.y0)), y1: Math.max(...pages.map(q => q.y1)) };
           const vis = el => el && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden';
           const tools = [...document.querySelectorAll('#bottom .bar .tool, #bottom .bar .folio')].filter(vis).filter(e => document.body.classList.contains('listening') || !e.closest('#listenBar')).map(e => { const q = e.getBoundingClientRect(); const hit = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
-            return { id: e.id || e.className, x0: q.left, x1: q.right, y0: q.top, y1: q.bottom, w: q.width, h: q.height, ok: !!hit && (hit === e || e.contains(hit)) }; });
-          const b = document.body.classList;
-          return { mode: b.contains('rails') ? 'rails' : b.contains('fvbar') ? 'bar' : b.contains('fv') ? 'fv?' : 'off', box, tools, vw: innerWidth, vh: innerHeight,
-            strip: vis(document.getElementById('strip')), top: vis(document.querySelector('#top .mast')), zoom: R.view.zoomTarget };
+            return { id: e.id || e.className, x0: q.left, x1: q.right, y0: q.top, y1: q.bottom, ok: !!hit && (hit === e || e.contains(hit)) }; });
+          const b = document.body.classList, bot = document.getElementById('bottom'), h = document.getElementById('fvHandle').getBoundingClientRect();
+          return { fv: b.contains('fv'), chrome: b.contains('chrome'), barOpacity: +getComputedStyle(bot).opacity, box, tools, vw: innerWidth, vh: innerHeight,
+            handle: { x: h.left + h.width / 2, y: h.top + h.height / 2, shown: h.width > 0 && +getComputedStyle(document.getElementById('fvHandle')).opacity > 0.5 },
+            strip: vis(document.getElementById('strip')), top: vis(document.querySelector('#top .mast')) };
         });
+        const cdp = touchy ? await fctx.newCDPSession(p) : null;
+        const tp = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, i) => ({ x: q[0], y: q[1], id: i })) });
+        const tap = async (x, y) => { await tp('touchStart', [[x, y]]); await sleep(40); await tp('touchEnd', []); };
         const g0 = await geo();
         await shot(p, `fv-${tag}-before`);
-        await p.keyboard.press('v'); await sleep(900);
+        await p.keyboard.press('v'); await sleep(600);
+        if (!touchy) await p.mouse.move(g0.vw / 2, g0.vh / 2);
+        await sleep(3400);
         const g1 = await geo();
         await notBlank(p, `fv-${tag}-on`, L('pages drawn'));
         const h0 = g0.box.y1 - g0.box.y0, h1 = g1.box.y1 - g1.box.y0;
-        check(L(`tools move ${expect === 'any' ? 'beside or below the pages' : expect === 'rails' ? 'to rails at the sides' : 'below the pages (tall screen)'}`), g1.mode === expect || (expect === 'any' && /rails|bar/.test(g1.mode)), g1.mode);
-        check(L('masthead and thumbnail strip are gone'), !g1.strip && !g1.top);
+        check(L('masthead and thumbnail strip are gone'), g1.fv && !g1.strip && !g1.top);
+        check(L('the toolbar tucks itself away'), !g1.chrome && g1.barOpacity < 0.05 && !g1.tools.some(t => t.ok), `opacity ${g1.barOpacity}, tappable: ${g1.tools.filter(t => t.ok).map(t => t.id).join(', ') || 'none'}`);
+        const tall = g1.box.y0 <= 12 && g1.box.y1 >= g1.vh - 12, wide = g1.box.x0 <= 12 && g1.box.x1 >= g1.vw - 12;
+        check(L('the pages fill the screen (top to bottom, or side to side)'), tall || wide, `page ${Math.round(g1.box.x0)}–${Math.round(g1.box.x1)} × ${Math.round(g1.box.y0)}–${Math.round(g1.box.y1)} on ${g1.vw}×${g1.vh}`);
         check(L('pages are bigger than in the normal view'), h1 > h0 * 1.04, `page height ${Math.round(h0)} → ${Math.round(h1)} px of ${g1.vh}`);
-        if (g1.mode === 'rails') check(L('pages run from the top of the screen to the bottom'), g1.box.y0 <= 12 && g1.box.y1 >= g1.vh - 12, `top ${Math.round(g1.box.y0)} px, bottom ${Math.round(g1.vh - g1.box.y1)} px from the edge`);
-        const over = g1.tools.filter(t => t.x1 > g1.box.x0 + 1 && t.x0 < g1.box.x1 - 1 && t.y1 > g1.box.y0 + 1 && t.y0 < g1.box.y1 - 1).map(t => t.id);
-        check(L('no tool covers the pages'), !over.length, over.join(', '));
-        const offs = g1.tools.filter(t => t.x0 < 0 || t.y0 < 0 || t.x1 > g1.vw + 0.5 || t.y1 > g1.vh + 0.5 || !t.ok).map(t => t.id);
-        check(L('every tool is on screen and tappable'), !offs.length && g1.tools.length >= 8, offs.length ? offs.join(', ') : `${g1.tools.length} tools`);
-        if (g1.mode === 'rails') { const small = g1.tools.filter(t => /tool/.test(t.id) || t.id.startsWith('b')).filter(t => t.id !== 'folio' && (t.w < 36 || t.h < 36)).map(t => `${t.id} ${Math.round(t.w)}×${Math.round(t.h)}`);
-          check(L('buttons are big enough for a finger (36 px or more)'), !small.length, small.join(', ')); }
-        // the look menu opens beside the rail, fully on screen
-        await p.tap('#bLook'); await sleep(450);
+        if (touchy) check(L('a handle shows where the toolbar is'), g1.handle.shown && g1.handle.y > g1.vh - 30);
+        // bring it back: the mouse near the bottom, or a finger on the handle
+        if (touchy) await tap(g1.handle.x, g1.handle.y); else await p.mouse.move(g1.vw / 2, g1.vh - 40, { steps: 4 });
+        await sleep(600);
+        const g2 = await geo();
+        await shot(p, `fv-${tag}-toolbar`);
+        const offs = g2.tools.filter(t => t.x0 < 0 || t.y0 < 0 || t.x1 > g2.vw + 0.5 || t.y1 > g2.vh + 0.5 || !t.ok).map(t => t.id);
+        check(L(touchy ? 'tapping the handle brings the toolbar back, every tool on screen and tappable' : 'the mouse near the bottom brings the toolbar back, every tool on screen and tappable'), g2.chrome && g2.barOpacity > 0.95 && !offs.length && g2.tools.length >= 8, offs.length ? offs.join(', ') : `${g2.tools.length} tools`);
+        // a keyboard user tabbing into the toolbar keeps it out while a button there has focus
+        if (!touchy) {
+          await p.mouse.move(g1.vw / 2, g1.vh / 2); await sleep(4200);
+          await p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
+          await p.keyboard.press('Tab'); await sleep(300);
+          const inBar = await p.evaluate(() => document.getElementById('bottom').contains(document.activeElement));
+          await sleep(4200);
+          const kbKeep = await p.evaluate(() => document.body.classList.contains('chrome') && document.getElementById('bottom').contains(document.activeElement));
+          check(L('Tab into the toolbar shows it, and it stays while a button there has focus'), inBar && kbKeep, JSON.stringify({ inBar, after4s: kbKeep }));
+          await p.mouse.click(g1.vw / 2, g1.vh / 2); await p.mouse.move(g1.vw / 2, g1.vh - 40, { steps: 4 }); await sleep(600);
+        }
+        // the look menu keeps it out while open
+        if (touchy) { const b = await p.$eval('#bLook', e => { const q = e.getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; }); await tap(b[0], b[1]); } else await p.click('#bLook');
+        await sleep(450);
         const lm = await p.evaluate(() => { const m = document.getElementById('lookMenu'); if (m.hidden) return { open: false }; const r = m.getBoundingClientRect(); const b = m.querySelectorAll('[data-look]')[1].getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
           return { open: true, x0: Math.round(r.left), y0: Math.round(r.top), x1: Math.round(r.right), y1: Math.round(r.bottom), tappable: !!hit && m.contains(hit) }; });
         await shot(p, `fv-${tag}-look-menu`);
-        check(L('reading-look menu opens fully on screen'), lm.open && lm.x0 >= 0 && lm.y0 >= 0 && lm.x1 <= g1.vw && lm.y1 <= g1.vh && lm.tappable, JSON.stringify(lm));
-        await p.tap('#bLook'); await sleep(300);
-        // touch: pinch open between two fingers, and the spot between them stays put
-        const cdp = await fctx.newCDPSession(p);
-        const tp = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((q, i) => ({ x: q[0], y: q[1], id: i })) });
-        const cx = (g1.box.x0 + g1.box.x1) / 2 + (g1.box.x1 - g1.box.x0) * 0.22, cy = (g1.box.y0 + g1.box.y1) / 2;
-        const worldAt = () => p.evaluate(([x, y]) => { const R = window.__read, v = R.view; const nx = x / v.vw * 2 - 1, ny = 1 - y / v.vh * 2; return { x: (nx - v.tx) / v.zoom, y: (ny - v.ty) / v.zoom }; }, [cx, cy]);
-        const w0 = await worldAt();
-        await tp('touchStart', [[cx - 30, cy], [cx + 30, cy]]);
-        for (let i = 1; i <= 14; i++) { const d = 30 + i * 4.5; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
-        await sleep(150);
-        const zMid = await p.evaluate(() => window.__read.view.zoom);
-        const w1 = await worldAt();
-        await shot(p, `fv-${tag}-pinch`);
-        await tp('touchEnd', []); await sleep(500);
-        const drift = Math.hypot(w1.x - w0.x, w1.y - w0.y);
-        check(L('pinching open zooms in around the fingers'), zMid > 2.5 && drift < 0.02, `zoom ${zMid.toFixed(2)}×, the spot between the fingers moved ${drift.toFixed(3)} (screen units)`);
-        // two fingers dragging while zoomed move the page
-        const t0x = await p.evaluate(() => window.__read.view.tx);
-        await tp('touchStart', [[cx - 60, cy], [cx + 60, cy]]);
-        for (let i = 1; i <= 8; i++) { await tp('touchMove', [[cx - 60 - i * 15, cy], [cx + 60 - i * 15, cy]]); await sleep(20); }
-        await tp('touchEnd', []); await sleep(400);
-        const t1x = await p.evaluate(() => window.__read.view.tx);
-        check(L('two fingers drag the zoomed page around'), Math.abs(t1x - t0x) > 0.05, `pan ${t0x.toFixed(2)} → ${t1x.toFixed(2)}`);
-        // pinch closed goes back to the whole spread
-        await tp('touchStart', [[cx - 170, cy], [cx + 170, cy]]);
-        for (let i = 1; i <= 14; i++) { const d = 170 - i * 11; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
-        await tp('touchEnd', []); await sleep(900);
-        const zBack = await p.evaluate(() => window.__read.view.zoomTarget);
-        check(L('pinching closed goes back to the whole spread'), zBack <= 1.001, `zoom ${zBack.toFixed(2)}×`);
-        // double tap zooms in, double tap again comes back
-        const tap = async (x, y) => { await tp('touchStart', [[x, y]]); await sleep(40); await tp('touchEnd', []); };
-        await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
-        const zDbl = await p.evaluate(() => window.__read.view.zoomTarget);
-        await shot(p, `fv-${tag}-double-tap`);
-        await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
-        const zDbl2 = await p.evaluate(() => window.__read.view.zoomTarget);
-        check(L('double tap zooms in, a second double tap comes back'), zDbl > 1.3 && zDbl2 <= 1.001, `${zDbl.toFixed(2)}× → ${zDbl2.toFixed(2)}×`);
-        // swipe the page over with a finger
-        const s0 = await spread(p);
-        const gx = g1.box.x1 - (g1.box.x1 - g1.box.x0) * 0.04, gy = cy + 40;
-        await tp('touchStart', [[gx, gy]]);
-        for (let i = 1; i <= 12; i++) { await tp('touchMove', [[gx - (g1.box.x1 - g1.box.x0) * 0.6 * i / 12, gy - 10 * i / 12]]); await sleep(16); }
-        await tp('touchEnd', []); await settled(p); await sleep(500);
-        check(L('swiping turns the page'), (await spread(p)) > s0, `${s0} → ${await spread(p)}`);
-        // listening: the player opens in the rail (or bar), on screen, clear of the pages
+        if (!touchy) await p.mouse.move(g1.vw / 2, g1.vh / 2);
+        await sleep(4200);
+        const keep = await p.evaluate(() => document.body.classList.contains('chrome') && !document.getElementById('lookMenu').hidden);
+        check(L('reading-look menu opens on screen and the toolbar waits while it is open'), lm.open && lm.x0 >= 0 && lm.y0 >= 0 && lm.x1 <= g1.vw && lm.y1 <= g1.vh && lm.tappable && keep, JSON.stringify({ ...lm, stillOpenAfter4s: keep }));
+        await p.keyboard.press('Escape').catch(() => {}); await p.evaluate(() => { document.getElementById('lookMenu').hidden = true; });
+        await sleep(4500);
+        const gone = await p.evaluate(() => !document.body.classList.contains('chrome'));
+        check(L('the toolbar tucks away again when left alone'), gone);
+        if (touchy) {
+          // a tap on the page itself doesn't bring the toolbar back
+          const cx = (g1.box.x0 + g1.box.x1) / 2 + (g1.box.x1 - g1.box.x0) * 0.22, cy = (g1.box.y0 + g1.box.y1) / 2;
+          // pinch open between two fingers, and the spot between them stays put
+          const worldAt = () => p.evaluate(([x, y]) => { const v = window.__read.view; const nx = x / v.vw * 2 - 1, ny = 1 - y / v.vh * 2; return { x: (nx - v.tx) / v.zoom, y: (ny - v.ty) / v.zoom }; }, [cx, cy]);
+          const w0 = await worldAt();
+          await tp('touchStart', [[cx - 30, cy], [cx + 30, cy]]);
+          for (let i = 1; i <= 14; i++) { const d = 30 + i * 4.5; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
+          await sleep(150);
+          const zMid = await p.evaluate(() => window.__read.view.zoom), w1 = await worldAt();
+          await shot(p, `fv-${tag}-pinch`);
+          await tp('touchEnd', []); await sleep(500);
+          const drift = Math.hypot(w1.x - w0.x, w1.y - w0.y);
+          check(L('pinching open zooms in around the fingers'), zMid > 2.5 && drift < 0.02, `zoom ${zMid.toFixed(2)}×, the spot between the fingers moved ${drift.toFixed(3)}`);
+          const t0x = await p.evaluate(() => window.__read.view.tx);
+          await tp('touchStart', [[cx - 60, cy], [cx + 60, cy]]);
+          for (let i = 1; i <= 8; i++) { await tp('touchMove', [[cx - 60 - i * 15, cy], [cx + 60 - i * 15, cy]]); await sleep(20); }
+          await tp('touchEnd', []); await sleep(400);
+          const t1x = await p.evaluate(() => window.__read.view.tx);
+          check(L('two fingers drag the zoomed page around'), Math.abs(t1x - t0x) > 0.05, `pan ${t0x.toFixed(2)} → ${t1x.toFixed(2)}`);
+          await tp('touchStart', [[cx - 170, cy], [cx + 170, cy]]);
+          for (let i = 1; i <= 14; i++) { const d = 170 - i * 11; await tp('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(20); }
+          await tp('touchEnd', []); await sleep(900);
+          const zBack = await p.evaluate(() => window.__read.view.zoomTarget);
+          check(L('pinching closed goes back to the whole spread'), zBack <= 1.001, `zoom ${zBack.toFixed(2)}×`);
+          await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
+          const zDbl = await p.evaluate(() => window.__read.view.zoomTarget);
+          await shot(p, `fv-${tag}-double-tap`);
+          await tap(cx, cy); await sleep(60); await tap(cx, cy); await sleep(1300);
+          const zDbl2 = await p.evaluate(() => window.__read.view.zoomTarget);
+          check(L('double tap zooms in, a second double tap comes back'), zDbl > 1.3 && zDbl2 <= 1.001, `${zDbl.toFixed(2)}× → ${zDbl2.toFixed(2)}×`);
+          const s0 = await spread(p);
+          const gx = g1.box.x1 - (g1.box.x1 - g1.box.x0) * 0.04, gy = cy + 40;
+          await tp('touchStart', [[gx, gy]]);
+          for (let i = 1; i <= 12; i++) { await tp('touchMove', [[gx - (g1.box.x1 - g1.box.x0) * 0.6 * i / 12, gy - 10 * i / 12]]); await sleep(16); }
+          await tp('touchEnd', []); await settled(p); await sleep(500);
+          check(L('swiping turns the page'), (await spread(p)) > s0, `${s0} → ${await spread(p)}`);
+          const hidden = await p.evaluate(() => !document.body.classList.contains('chrome'));
+          check(L('reading with fingers (pinch, taps, swipes on the page) leaves the toolbar tucked away'), hidden);
+        }
+        // Listen brings the toolbar out with its player
         await p.keyboard.press('a'); await sleep(1500);
-        const pl = await p.evaluate(() => { const b = document.getElementById('laPlay').getBoundingClientRect(), v = document.getElementById('laVoiceBtn').getBoundingClientRect(); return { on: document.body.classList.contains('listening'), play: [b.left, b.top, b.right, b.bottom].map(Math.round), voice: [v.left, v.top, v.right, v.bottom].map(Math.round) }; });
+        const pl = await p.evaluate(() => { const b = document.getElementById('laPlay').getBoundingClientRect(), v = document.getElementById('laVoiceBtn').getBoundingClientRect(); return { on: document.body.classList.contains('listening'), chrome: document.body.classList.contains('chrome'), play: [b.left, b.top, b.right, b.bottom].map(Math.round), voice: [v.left, v.top, v.right, v.bottom].map(Math.round) }; });
+        await sleep(3500);
+        const plStill = await p.evaluate(() => document.body.classList.contains('chrome'));
         await shot(p, `fv-${tag}-listen`);
         const inside = r => r[0] >= 0 && r[1] >= 0 && r[2] <= g1.vw && r[3] <= g1.vh && r[2] - r[0] > 20;
-        const clear = r => g1.mode !== 'rails' || r[2] <= g1.box.x0 + 1 || r[0] >= g1.box.x1 - 1;
-        check(L('the Listen player shows on screen, beside the pages'), pl.on && inside(pl.play) && inside(pl.voice) && clear(pl.play) && clear(pl.voice), JSON.stringify(pl));
+        check(L('Listen brings the toolbar out with its player, and it stays while reading aloud'), pl.on && pl.chrome && plStill && inside(pl.play) && inside(pl.voice), JSON.stringify({ ...pl, after5s: plStill }));
         await p.keyboard.press('Escape'); await sleep(300); await p.keyboard.press('Escape'); await sleep(500);
         // it stays on after a reload, and V puts the normal view back
         await p.reload({ waitUntil: 'domcontentloaded' }); await waitFor(p, () => window.__ready === true, null, 60000); await sleep(800);
-        const g2 = await geo();
-        check(L('stays on after reopening'), g2.mode === g1.mode, g2.mode);
-        await p.keyboard.press('v'); await sleep(800);
         const g3 = await geo();
+        check(L('stays on after reopening'), g3.fv && Math.abs((g3.box.y1 - g3.box.y0) - h1) < 3, `page height ${Math.round(g3.box.y1 - g3.box.y0)} px`);
+        await p.keyboard.press('v'); await sleep(800);
+        const g4 = await geo();
         await shot(p, `fv-${tag}-off`);
-        check(L('V again brings back the normal toolbar and strip'), g3.mode === 'off' && (g3.strip || g0.strip === false) && Math.abs((g3.box.y1 - g3.box.y0) - h0) < 3, `${g3.mode}, page height ${Math.round(g3.box.y1 - g3.box.y0)} px`);
+        check(L('V again brings back the normal toolbar and strip'), !g4.fv && g4.barOpacity > 0.95 && (g4.strip || g0.strip === false) && Math.abs((g4.box.y1 - g4.box.y0) - h0) < 3, `page height ${Math.round(g4.box.y1 - g4.box.y0)} px`);
       } catch (e) { check(L('ran to the end'), false, e.stack.split('\n').slice(0, 3).join(' | ')); }
       await p.evaluate(() => localStorage.setItem('mag.fullview', '0')).catch(() => {});
       await p.goto('about:blank').catch(() => {});   // closes the reader properly, so a half-loaded voice isn't taken for a crash
