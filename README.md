@@ -21,3 +21,7 @@ Every change is checked in a real browser before its pull request, by walking th
 .claude/skills/run-magxperience/scripts/serve.sh    # http://localhost:8090/
 node .claude/skills/run-magxperience/scripts/journeys.cjs   # report, screenshots and videos in test-output/
 ```
+
+### Trying a pull request before merging
+
+Each pull request gets its own copy of the app from Netlify at `https://deploy-preview-<PR number>--visionary-naiad-bed564.netlify.app/`, updated on every push (settings in [netlify.toml](netlify.toml)). A preview has its own web address, so its shelf starts empty and nothing done there touches the library in the live app. The live app is still published by GitHub Pages when a pull request is merged.
