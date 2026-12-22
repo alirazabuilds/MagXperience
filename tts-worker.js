@@ -70,17 +70,20 @@ self.fetch = async (input, init) => {
   return r;
 };
 
+let gpuName = '';
 async function pickDevice(want) {
   if (want === 'wasm') return 'wasm';
-  // The graphics-card voice is only trusted on a real graphics card. On built-in laptop graphics (Intel) it
-  // starts slowly and can come out garbled on long sentences (onnxruntime issue 29807), so those use the processor.
+  // Any real graphics card, built-in laptop graphics (Intel) included: on a 12-core laptop with Iris Xe, on battery,
+  // it made speech 1.5x faster than it is spoken, while the processor at its best only just kept up (1.0-1.1x).
+  // Built-in graphics can garble very long sentences (onnxruntime issue 29807), so the page sends it short phrases.
   try {
     if (self.navigator.gpu) {
       const a = await self.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
       if (a) {
         const i = a.info || {}, v = String(i.vendor || '').toLowerCase();
+        gpuName = [v, i.architecture].filter(Boolean).join(' ');
         if (want === 'webgpu') return 'webgpu';
-        if (!a.isFallbackAdapter && !i.isFallbackAdapter && /nvidia|amd|apple/.test(v)) return 'webgpu';
+        if (!a.isFallbackAdapter && !i.isFallbackAdapter && /nvidia|amd|apple|intel/.test(v)) return 'webgpu';
       }
     }
   } catch (e) {}
@@ -112,7 +115,7 @@ function load(want, safe, threads) {
     }
     // a short warm-up so the first sentence comes quickly
     try { await tts.generate('Ready.', { voice: 'af_heart' }); } catch (e) {}
-    postMessage({ type: 'ready', device, threads: device === 'wasm' ? env.backends.onnx.wasm.numThreads : 0, isolated: self.crossOriginIsolated, model: packed ? 'Kokoro fp32 (packed)' : 'Kokoro 8-bit' });
+    postMessage({ type: 'ready', device, threads: device === 'wasm' ? env.backends.onnx.wasm.numThreads : 0, isolated: self.crossOriginIsolated, gpu: device === 'webgpu' ? gpuName : '', model: packed ? 'Kokoro fp32 (packed)' : 'Kokoro 8-bit' });
   })().catch(e => { loading = null; postMessage({ type: 'error', message: String(e && e.message || e) }); throw e; });
   return loading;
 }

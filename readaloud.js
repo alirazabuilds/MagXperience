@@ -44,7 +44,8 @@ let engine = 'off';                          // off | loading | ready | error
 const pool = [], jobs = [], waiting = new Map();
 let jobSeq = 0;
 const HC = navigator.hardwareConcurrency || 4;
-const THREADS = self.crossOriginIsolated ? Math.max(1, Math.min(4, HC - 1)) : 1;     // per worker
+// per worker: on 8+ cores more threads help (a 12-core Iris Xe laptop: 4 threads 0.87x, 8 threads 1.03x), leaving a few for the page
+const THREADS = !self.crossOriginIsolated ? 1 : HC >= 8 ? Math.min(8, HC - 4) : Math.max(1, Math.min(4, HC - 1));
 const MAXW = SAFE || MOBILE ? 1 : Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory < 8 ? 2 : 3, Math.floor((self.crossOriginIsolated ? HC - 1 : HC) / Math.max(THREADS, self.crossOriginIsolated ? 1 : 2))));
 // what the voice report (?ttsstats) shows
 const stats = { made: [], gaps: [], readyMs: 0, threads: 0, model: '' };
@@ -70,7 +71,7 @@ function spawn(first) {
     else if (m.type === 'ready') {
       slot.ready = true; if (first) { stats.readyMs = Math.round(performance.now() - slot.t0); stats.threads = m.threads || 1; stats.model = m.model || ''; } if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
       if (first) {
-        engine = 'ready'; S.device = m.device; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
+        engine = 'ready'; S.device = m.device; S.gpuSmall = m.device === 'webgpu' && !/nvidia|amd|apple/.test(m.gpu || ''); stats.gpu = m.gpu || ''; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
         if (m.device === 'wasm') {
           // without isolation one core per worker is surely too slow: start a second at once (more come if needed)
           if (!self.crossOriginIsolated && MAXW > 1) spawn(false);
@@ -335,7 +336,8 @@ function splitLong(ws, limit = 280, hard) {
 // How fast this computer makes speech, learnt as it goes: ms of work per character, and how long a worker takes to start.
 // About 65 ms a character is real time. On a slow machine sentences are voiced in shorter phrases so the voice never waits.
 const pace = { mpc: Math.max(0, +store.get('mag.ttsPace2') || 0), start: 4000 };   // remembered between visits
-function phraseLimit() { const r = pace.mpc / 65; return !pace.mpc || r < 0.5 ? 280 : 170; }
+// built-in graphics (Intel) can garble long sentences (onnxruntime issue 29807): always short phrases there
+function phraseLimit() { if (S.gpuSmall) return 160; const r = pace.mpc / 65; return !pace.mpc || r < 0.5 ? 280 : 170; }
 function fitToSpeed(i) {
   const it = S.list[i]; if (!it || it.art || it.job || it.res) return;
   const lim = phraseLimit(); if (it.text.length <= lim) return;
@@ -831,6 +833,7 @@ function ring(mode, f) { barEl.dataset.ring = mode || ''; if (mode === 'prog') b
 // Turned on with ?ttsstats in the address (and stays on in this browser until ?ttsstats=0), since opening a
 // magazine from the library drops the rest of the address.
 const STATS_ON = (() => { const m = /[?&]ttsstats(=0)?\b/.exec(location.search); if (m) store.set('mag.ttsStats', m[1] ? '' : '1'); return store.get('mag.ttsStats') === '1'; })();
+if (STATS_ON && navigator.getBattery) navigator.getBattery().then(b => { const f = () => { stats.power = b.charging ? "plugged in" : "on battery " + Math.round(b.level * 100) + "%"; }; f(); b.addEventListener("chargingchange", f); }).catch(() => {});
 function report() {
   if (!STATS_ON) return;
   let el = document.getElementById('ttsStats');
@@ -846,8 +849,8 @@ function report() {
   const last = stats.made.map(([sp, mk, w]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}`).join('\n');
   el.querySelector('.body').textContent = [
     'Voice report',
-    `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB`,
-    `engine: ${engine} · ${S.device || '-'} · ${stats.model || '-'} · workers: ${ready}/${pool.length} (max ${MAXW}) × ${stats.threads || '-'} threads`,
+    `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB${stats.power ? ' · ' + stats.power : ''}`,
+    `engine: ${engine} · ${S.device || '-'}${stats.gpu ? ' (' + stats.gpu + ')' : ''} · ${stats.model || '-'} · workers: ${ready}/${pool.length} (max ${MAXW}) × ${stats.threads || '-'} threads`,
     `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'}`,
     `speed, all workers: ${speedX() ? speedX().toFixed(2) + '× speech' : '-'}`,
     `gaps over 0.4 s: ${g.length} of ${stats.gaps.length} · silence ${(g.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s · longest ${(Math.max(0, ...stats.gaps) / 1000).toFixed(1)} s`,
