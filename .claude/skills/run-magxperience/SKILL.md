@@ -90,6 +90,11 @@ while something looks wrong (overlapping text, wrong colours, a half-drawn page)
    the key screenshots or the mp4 in the project thread for the owner. If a check still fails for a
    reason outside the PR, say so plainly in the PR rather than hiding it.
 
+5. After opening the PR, give the owner its preview link to try before merging, with one line on what to
+   try: `https://deploy-preview-<PR number>--<site name>.netlify.app/` (the exact link is in the Netlify
+   status on the PR). Wait until that status is green. The preview is a separate site: its shelf starts empty, and
+   unlike localhost it runs the service worker, the CDN copy of pdf.js and the multi-core voice, as the live app does.
+
 ## Hooks the driver relies on
 
 If you rename these in the app, update `journeys.cjs`:
