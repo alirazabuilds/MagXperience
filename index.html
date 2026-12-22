@@ -95,6 +95,8 @@
 <div id="cursor" hidden></div>
 
 <script>window.MAG_STANDALONE = true;
+// ?ttsstats turns on the voice report for this browser (?ttsstats=0 off); remembered because the library drops it
+try { const m = /[?&]ttsstats(=0)?\b/.exec(location.search); if (m) localStorage.setItem('mag.ttsStats', m[1] ? '' : '1'); } catch (e) {}
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw\b/.test(location.search))) {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   // On a first visit the page isn't cross-origin isolated yet (the service worker that isolates it starts after it),
