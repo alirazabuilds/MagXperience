@@ -49,7 +49,11 @@ const MAXW = SAFE || MOBILE ? 1 : Math.max(1, Math.min(navigator.deviceMemory &&
 // what the voice report (?ttsstats) shows
 const stats = { made: [], gaps: [], readyMs: 0, threads: 0, model: '' };
 // speed of all workers together, as a multiple of speaking speed (1 = just keeps up)
-function speedX() { const n = pool.filter(x => x.ready).length; return pace.mpc ? n * 65 / (pace.mpc * (opts.speed || 1)) : 0; }
+function speedX() {
+  const n = pool.filter(x => x.ready).length, m = stats.made.slice(-6);
+  if (m.length) { const sp = m.reduce((a, x) => a + x[0], 0), mk = m.reduce((a, x) => a + x[1], 0); return mk ? n * sp / mk : 0; }   // measured: seconds said per second of work
+  return pace.mpc ? n * 65 / (pace.mpc * (opts.speed || 1)) : 0;
+}
 // slower than speech (or barely keeping up): add a worker, one at a time, while cores allow
 function grow() {
   if (engine !== 'ready' || S.device !== 'wasm' || pool.length >= MAXW || pool.some(x => !x.ready)) return;
@@ -834,7 +838,7 @@ function report() {
     el = document.createElement('div'); el.id = 'ttsStats';
     el.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;max-width:360px;padding:10px 12px;border-radius:10px;background:rgba(20,20,22,.88);color:#eee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:auto';
     const pre = document.createElement('div'); pre.className = 'body'; el.append(pre);
-    const b = document.createElement('button'); b.textContent = 'Copy report'; b.style.cssText = 'margin-top:6px;font:inherit;padding:3px 8px;border-radius:6px;border:0;cursor:pointer';
+    const b = document.createElement('button'); b.textContent = 'Copy report'; b.style.cssText = 'margin-top:6px;font:inherit;padding:3px 8px;border-radius:6px;border:0;cursor:pointer;background:#eee;color:#111';
     b.onclick = e => { e.stopPropagation(); navigator.clipboard.writeText(el.querySelector('.body').textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy report', 1500); }, () => {}); };
     el.append(b); document.body.append(el);
   }
