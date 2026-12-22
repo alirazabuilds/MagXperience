@@ -1,5 +1,5 @@
 # Netlify only hosts a try-it-before-merging copy of each pull request:
-#   https://deploy-preview-<PR number>--<site name>.netlify.app/
+#   https://deploy-preview-<PR number>--visionary-naiad-bed564.netlify.app/
 # The live app stays on GitHub Pages. Each preview has its own web address, so its library, settings,
 # voice download and offline cache are separate from the live app's.
 [build]
