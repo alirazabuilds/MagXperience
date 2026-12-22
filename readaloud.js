@@ -87,7 +87,7 @@ function spawn(first) {
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
       if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
-      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot)]); if (stats.made.length > 60) stats.made.shift(); report(); grow(); }
+      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot)]); if (stats.made.length > 400) stats.made.shift(); report(); grow(); }
       settle(slot.key, m.type === 'audio' ? m : null);
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
@@ -836,14 +836,14 @@ function report() {
   let el = document.getElementById('ttsStats');
   if (!el) {
     el = document.createElement('div'); el.id = 'ttsStats';
-    el.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;max-width:360px;padding:10px 12px;border-radius:10px;background:rgba(20,20,22,.88);color:#eee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:auto';
+    el.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;max-width:360px;padding:10px 12px;border-radius:10px;background:rgba(20,20,22,.88);color:#eee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:auto;max-height:80vh;overflow:auto';
     const pre = document.createElement('div'); pre.className = 'body'; el.append(pre);
     const b = document.createElement('button'); b.textContent = 'Copy report'; b.style.cssText = 'margin-top:6px;font:inherit;padding:3px 8px;border-radius:6px;border:0;cursor:pointer;background:#eee;color:#111';
     b.onclick = e => { e.stopPropagation(); navigator.clipboard.writeText(el.querySelector('.body').textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy report', 1500); }, () => {}); };
     el.append(b); document.body.append(el);
   }
   const ready = pool.filter(x => x.ready).length, g = stats.gaps.filter(v => v > 400);
-  const last = stats.made.slice(-8).map(([sp, mk, w]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}`).join('\n');
+  const last = stats.made.map(([sp, mk, w]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}`).join('\n');
   el.querySelector('.body').textContent = [
     'Voice report',
     `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB`,
@@ -851,7 +851,7 @@ function report() {
     `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'}`,
     `speed, all workers: ${speedX() ? speedX().toFixed(2) + '× speech' : '-'}`,
     `gaps over 0.4 s: ${g.length} of ${stats.gaps.length} · silence ${(g.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s · longest ${(Math.max(0, ...stats.gaps) / 1000).toFixed(1)} s`,
-    'last sentences:', last || '  -',
+    `sentences (all ${stats.made.length}):`, last || '  -',
     navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')].join('\n');
 }
 if (STATS_ON) setInterval(report, 2000);
