@@ -37,10 +37,26 @@ let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wa
 addEventListener('pagehide', () => { try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} });
 
 // ---------- the voice engine (workers) ----------
-// One worker, on the graphics card or on several processor cores. Without cross-origin isolation, two single-core workers.
+// One worker, on the graphics card or on several processor cores. If this computer then makes speech slower than
+// it is spoken, more workers are added (each its own copy of the voice, ~330 MB), as far as its cores allow.
+// Without cross-origin isolation each worker has one core, so two start at once.
 let engine = 'off';                          // off | loading | ready | error
 const pool = [], jobs = [], waiting = new Map();
 let jobSeq = 0;
+const HC = navigator.hardwareConcurrency || 4;
+const THREADS = self.crossOriginIsolated ? Math.max(1, Math.min(4, HC - 1)) : 1;     // per worker
+const MAXW = SAFE || MOBILE ? 1 : Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory < 8 ? 2 : 3, Math.floor((self.crossOriginIsolated ? HC - 1 : HC) / Math.max(THREADS, self.crossOriginIsolated ? 1 : 2))));
+// what the voice report (?ttsstats) shows
+const stats = { made: [], gaps: [], readyMs: 0, threads: 0, model: '' };
+// speed of all workers together, as a multiple of speaking speed (1 = just keeps up)
+function speedX() { const n = pool.filter(x => x.ready).length; return pace.mpc ? n * 65 / (pace.mpc * (opts.speed || 1)) : 0; }
+// slower than speech (or barely keeping up): add a worker, one at a time, while cores allow
+function grow() {
+  if (engine !== 'ready' || S.device !== 'wasm' || pool.length >= MAXW || pool.some(x => !x.ready)) return;
+  if (stats.made.length < 2 || speedX() >= 1.25) return;
+  if (DEBUG) console.log('[tts] slower than speech (' + speedX().toFixed(2) + 'x): adding a worker');
+  spawn(false);
+}
 function spawn(first) {
   const w = new Worker('tts-worker.js', { type: 'module' });
   const slot = { w, busy: null, ready: false, t0: performance.now() };
@@ -48,15 +64,12 @@ function spawn(first) {
     const m = e.data;
     if (m.type === 'progress') { if (first && engine === 'loading' && m.total > 4e6 && m.loaded < m.total * 0.995) { loadMsg = `Downloading the voice · first time only · ${Math.round(m.loaded / 1048576)} of ${Math.round(m.total / 1048576)} MB`; loadRing = m.loaded / m.total; status(loadMsg); ring('prog', loadRing); } else if (first && engine === 'loading' && loadRing != null) { loadMsg = 'Getting the voice ready…'; loadRing = null; status(loadMsg); ring('spin'); } }
     else if (m.type === 'ready') {
-      slot.ready = true; if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
+      slot.ready = true; if (first) { stats.readyMs = Math.round(performance.now() - slot.t0); stats.threads = m.threads || 1; stats.model = m.model || ''; } if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
       if (first) {
         engine = 'ready'; S.device = m.device; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
         if (m.device === 'wasm') {
-          // cross-origin isolated, the one worker already uses several cores (a second would only compete for them
-          // and hold another copy of the model); otherwise one more single-core worker on a computer shares the work
-          const hc = navigator.hardwareConcurrency || 4;
-          const extra = SAFE || MOBILE || self.crossOriginIsolated ? 0 : hc >= 4 ? 1 : 0;
-          for (let i = 0; i < extra; i++) spawn(false);
+          // without isolation one core per worker is surely too slow: start a second at once (more come if needed)
+          if (!self.crossOriginIsolated && MAXW > 1) spawn(false);
         }
       }
       dispatch();
@@ -70,13 +83,14 @@ function spawn(first) {
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
       if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
+      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot)]); if (stats.made.length > 60) stats.made.shift(); report(); grow(); }
       settle(slot.key, m.type === 'audio' ? m : null);
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
     }
   };
   w.onerror = () => { if (first) engineFailed('The voice could not start in this browser.'); };
-  w.postMessage({ type: 'load', device: first ? WANT_DEVICE : 'wasm', safe: SAFE });
+  w.postMessage({ type: 'load', device: first ? WANT_DEVICE : 'wasm', safe: SAFE, threads: THREADS });
   pool.push(slot);
   return slot;
 }
@@ -101,7 +115,7 @@ function dispatch() {
     if (!jobs.length) return;
     if (slot.busy || (!slot.ready && pool.indexOf(slot) > 0)) continue;
     const j = jobs.shift(); slot.busy = j.id; slot.key = j.key; slot.busyAt = performance.now(); slot.busyLen = j.text.length;
-    slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE, safe: SAFE });
+    slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE, safe: SAFE, threads: THREADS });
     if (DEBUG) console.log('[tts] gen', pool.indexOf(slot), j.spec ? 'spec' : '', j.voice, JSON.stringify(j.text.slice(0, 60)));
   }
 }
@@ -640,6 +654,7 @@ async function playNext() {
     playNext();
   };
   src.start(c.currentTime + 0.05);
+  if (S.endAt) { stats.gaps.push(Math.round(performance.now() - S.endAt)); if (stats.gaps.length > 200) stats.gaps.shift(); report(); }
   if (DEBUG) console.log('[tts] play', JSON.stringify({ i: S.idx, gap: Math.round(performance.now() - (S.endAt || performance.now())), dur: +buf.duration.toFixed(2), cont: !!it.cont, flows: !!it.flows, text: it.text.slice(0, 70) }));
   remember(it); status(''); ring(''); mediaMeta(it);
 }
@@ -808,11 +823,39 @@ function status(t, o = {}) {
 // the ring round the play button: '' none, 'spin' working on it, 'prog' downloading (f = 0..1)
 function ring(mode, f) { barEl.dataset.ring = mode || ''; if (mode === 'prog') barEl.style.setProperty('--ring', String(Math.round(f * 1000) / 10)); }
 // in the voice menu: what the voice runs on and how fast this computer makes it
+// The voice report: what this device actually does, on screen, so it can be sent in one screenshot or one copy.
+// Shown with ?ttsstats in the address.
+const STATS_ON = /[?&]ttsstats\b/.test(location.search);
+function report() {
+  if (!STATS_ON) return;
+  let el = document.getElementById('ttsStats');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'ttsStats';
+    el.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;max-width:360px;padding:10px 12px;border-radius:10px;background:rgba(20,20,22,.88);color:#eee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:auto';
+    const pre = document.createElement('div'); pre.className = 'body'; el.append(pre);
+    const b = document.createElement('button'); b.textContent = 'Copy report'; b.style.cssText = 'margin-top:6px;font:inherit;padding:3px 8px;border-radius:6px;border:0;cursor:pointer';
+    b.onclick = e => { e.stopPropagation(); navigator.clipboard.writeText(el.querySelector('.body').textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy report', 1500); }, () => {}); };
+    el.append(b); document.body.append(el);
+  }
+  const ready = pool.filter(x => x.ready).length, g = stats.gaps.filter(v => v > 400);
+  const last = stats.made.slice(-8).map(([sp, mk, w]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}`).join('\n');
+  el.querySelector('.body').textContent = [
+    'Voice report',
+    `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB`,
+    `engine: ${engine} · ${S.device || '-'} · ${stats.model || '-'} · workers: ${ready}/${pool.length} (max ${MAXW}) × ${stats.threads || '-'} threads`,
+    `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'}`,
+    `speed, all workers: ${speedX() ? speedX().toFixed(2) + '× speech' : '-'}`,
+    `gaps over 0.4 s: ${g.length} of ${stats.gaps.length} · silence ${(g.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s · longest ${(Math.max(0, ...stats.gaps) / 1000).toFixed(1)} s`,
+    'last sentences:', last || '  -',
+    navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')].join('\n');
+}
+if (STATS_ON) setInterval(report, 2000);
 function info() {
   const el = $('laInfo'); if (!el) return;
   if (engine !== 'ready') { el.textContent = ''; return; }
-  const where = S.device === 'webgpu' ? 'the graphics card' : 'the processor';
-  const x = pace.mpc ? (65 / pace.mpc) : 0;
+  const n = pool.filter(x => x.ready).length, th = stats.threads || 1;
+  const where = S.device === 'webgpu' ? 'the graphics card' : `the processor (${n > 1 ? n + ' × ' : ''}${th} core${th > 1 ? 's' : ''})`;
+  const x = speedX();
   el.innerHTML = '';
   el.append(`Runs on ${where}` + (!x ? "" : x >= 1.05 ? ` · ${x >= 10 ? Math.round(x) : x.toFixed(1)}× faster than speech` : x > 0.95 ? " · about as fast as speech" : ` · ${x.toFixed(1)}× the speed of speech`));
   // where there is a graphics card, it can be tried (or left) by hand
@@ -878,7 +921,7 @@ function play(at) {
   seekTo(k, guide.stops[guide.idx], at);
 }
 function pause(msg) {
-  S.playing = false; setPlayIcon(false);
+  S.playing = false; setPlayIcon(false); S.endAt = 0;   // a pause you chose is not a gap
   stopSource();            // the paused sentence starts over on play; the ones made ahead are kept
   if (mediaEl) mediaEl.pause();
   status(msg || '', { ms: 3000 }); ring(''); clearMarks();

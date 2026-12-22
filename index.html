@@ -95,7 +95,19 @@
 <div id="cursor" hidden></div>
 
 <script>window.MAG_STANDALONE = true;
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw\b/.test(location.search))) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));</script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw\b/.test(location.search))) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // On a first visit the page isn't cross-origin isolated yet (the service worker that isolates it starts after it),
+  // so the voice would get one core. Once the service worker takes over, reload once, but only if nothing has been
+  // touched yet; otherwise the voice makes do (it adds workers) until the next visit.
+  if (!self.crossOriginIsolated) {
+    let touched = false; for (const t of ['pointerdown', 'keydown', 'drop']) addEventListener(t, () => { touched = true; }, { capture: true, once: true });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (touched || sessionStorage.getItem('mag.isoReload')) return;
+      sessionStorage.setItem('mag.isoReload', '1'); location.reload();
+    });
+  }
+}</script>
 <script src="library.js"></script>
 </body>
 </html>

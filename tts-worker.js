@@ -86,7 +86,7 @@ async function pickDevice(want) {
   } catch (e) {}
   return 'wasm';
 }
-function load(want, safe) {
+function load(want, safe, threads) {
   if (loading) return loading;
   loading = (async () => {
     const mod = await import(BASE + 'engine.js');
@@ -95,7 +95,7 @@ function load(want, safe) {
     env.backends.onnx.wasm.wasmPaths = { mjs: BASE + 'ort/ort-wasm-simd-threaded.asyncify.mjs', wasm: BASE + 'ort/ort-wasm-simd-threaded.asyncify.wasm' };
     // one engine using several cores when the page is cross-origin isolated (see sw.js), else one
     const hc = self.navigator.hardwareConcurrency || 4;
-    env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, hc - 1)) : 1;
+    env.backends.onnx.wasm.numThreads = !self.crossOriginIsolated ? 1 : threads || Math.max(1, Math.min(4, hc - 1));
     device = safe ? 'wasm' : await pickDevice(want);
     // low-memory devices, or after a crash: the smaller 8-bit model (slower, ~150 MB less memory)
     packed = !safe;
@@ -112,7 +112,7 @@ function load(want, safe) {
     }
     // a short warm-up so the first sentence comes quickly
     try { await tts.generate('Ready.', { voice: 'af_heart' }); } catch (e) {}
-    postMessage({ type: 'ready', device, threads: env.backends.onnx.wasm.numThreads, isolated: self.crossOriginIsolated });
+    postMessage({ type: 'ready', device, threads: device === 'wasm' ? env.backends.onnx.wasm.numThreads : 0, isolated: self.crossOriginIsolated, model: packed ? 'Kokoro fp32 (packed)' : 'Kokoro 8-bit' });
   })().catch(e => { loading = null; postMessage({ type: 'error', message: String(e && e.message || e) }); throw e; });
   return loading;
 }
@@ -123,7 +123,7 @@ async function pump() {
       const job = queue.shift();
       if (job.cancelled) continue;
       try {
-        await load(job.device, job.safe);
+        await load(job.device, job.safe, job.threads);
         const t0 = performance.now();
         const out = await tts.generate(job.text, { voice: job.voice, speed: job.speed });
         const pcm = out.audio instanceof Float32Array ? out.audio : new Float32Array(out.audio);
@@ -134,7 +134,7 @@ async function pump() {
 }
 onmessage = e => {
   const m = e.data;
-  if (m.type === 'load') load(m.device, m.safe).catch(() => {});
+  if (m.type === 'load') load(m.device, m.safe, m.threads).catch(() => {});
   else if (m.type === 'gen') { queue.push(m); pump(); }
   else if (m.type === 'cancel') { for (const j of queue) if (!m.keep || !m.keep.includes(j.id)) j.cancelled = true; }
 };
