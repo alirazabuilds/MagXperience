@@ -4,7 +4,7 @@
 // VOICE, which survives app updates; it is replaced only when VOICE is renamed (do that whenever voice/ changes).
 // Older versions kept the voice model in "transformers-cache" and "kokoro-voices": those are left alone, since
 // low-memory devices still use the small model from there.
-const CACHE = 'magreader-v9';
+const CACHE = 'magreader-v11';
 const VOICE = 'voice-k1';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'library.js', 'pdfimport.js', 'regionsx.js', 'readaloud.js', 'tts-worker.js', 'words.txt', 'manifest.webmanifest',
   'antique/paper.webp', 'antique/wood.webp', 'antique/marble.webp', 'antique/leather.webp', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];

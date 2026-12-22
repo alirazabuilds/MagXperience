@@ -115,7 +115,7 @@ body.reading .zoombadge{display:none!important}
 .readhint:not(.keys) .rkeys{display:none}
 
 /* look switcher */
-.lookwrap{position:relative}
+.lookwrap{position:relative;flex:none}
 .lookmenu{position:absolute;bottom:calc(100% + 12px);left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:2px;width:250px;padding:6px;border-radius:14px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);box-shadow:0 12px 40px rgba(27,27,31,.18)}
 .lookmenu button{display:flex;align-items:center;gap:12px;padding:8px 10px;border:0;border-radius:10px;background:none;text-align:left;cursor:pointer;color:inherit}
 .lookmenu button:hover{background:var(--hover)}
@@ -339,8 +339,8 @@ body.night .linkpeek canvas{filter:brightness(.82) sepia(.25)}
 /* read aloud: the toolbar itself changes shape. Listening folds away the buttons it doesn't need and opens
    a small player (back, play, forward, voice) beside Listen; leaving puts the toolbar back as it was. */
 #bottom{--fold:.42s cubic-bezier(.32,.72,.24,1)}
-.bar>:is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:180px;transition:max-width var(--fold),min-width var(--fold),opacity .22s,margin var(--fold),padding var(--fold)}
-body.listening .bar>:is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:0;min-width:0;opacity:0;margin-inline:0;padding-inline:0;overflow:hidden;pointer-events:none}
+.bar :is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:180px;transition:max-width var(--fold),min-width var(--fold),opacity .22s,margin var(--fold),padding var(--fold)}
+body.listening .bar :is(#bToc,#bGrid,#bRead,.prog,#bZoomOut,#bZoomIn,.zsep,.lookwrap,#bSound){max-width:0;min-width:0;opacity:0;margin-inline:0;padding-inline:0;overflow:hidden;pointer-events:none}
 .lagroup{display:flex;align-items:center;gap:2px;max-width:0;opacity:0;overflow:hidden;transition:max-width var(--fold),opacity .25s .05s}
 body.listening .lagroup{max-width:330px;opacity:1}
 body:not(.listening) .lagroup{pointer-events:none}
@@ -382,9 +382,9 @@ body.listening .readhint{opacity:0!important}
 .lainfo{display:flex;flex-wrap:wrap;gap:2px 8px;align-items:baseline}
 .laswitch{border:0;background:none;padding:0;font:inherit;font-size:11.5px;color:var(--ink);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 
-/* phone-sized screens: the toolbar must fit inside the screen. The thumbnail strip already does the job of
+/* phone-sized screens (and small tablets / split screens up to 760 px): the toolbar must fit inside the screen. The thumbnail strip already does the job of
    All pages, the zoom badge has "Fit spread" for zooming back out, and the folio drops "of 128". */
-@media (max-width:560px){
+@media (max-width:760px){
   #bottom{width:calc(100% - 12px);bottom:max(8px,env(safe-area-inset-bottom))}
   /* no overflow scrolling here: it would clip the reading-look menu that opens above the bar */
   .bar{width:100%;max-width:100%;padding:4px;gap:0;justify-content:space-between}
@@ -393,4 +393,33 @@ body.listening .readhint{opacity:0!important}
   .folio{min-width:0;padding:0 6px;font-size:12.5px}
   .folio .fx{display:none}
 }
-@media (max-width:370px){#bSound{display:none}.bar .tool{min-width:30px;padding:0 4px}}   /* iPhone SE / mini widths */
+@media (max-width:370px){#bSound,#bFull,body.fv #bNight{display:none}.bar .tool{min-width:30px;padding:0 4px}}   /* iPhone SE / mini widths */
+
+/* Full-height view (V): the pages fill the screen, with only a thin margin. The masthead and thumbnail strip
+   go; the usual floating toolbar stays at the bottom, over the pages, and tucks itself away. It comes back when
+   the mouse goes near the bottom of the screen, or a finger taps the small handle there or the bottom edge, and
+   tucks away again a few seconds after it is left alone (it stays while a menu is open or the voice is reading). */
+.fvonly{display:none}
+#bView .off{display:none}
+#bView[aria-pressed=true] .on{display:none}
+#bView[aria-pressed=true] .off{display:inline}
+body.fv #top,body.fv .strip,body.fv .edgehint{display:none!important}
+body.fv .fvonly{display:inline-flex}
+body.fv #bottom{bottom:max(10px,env(safe-area-inset-bottom));transition:opacity .28s,transform .38s cubic-bezier(.32,.72,.24,1)}
+body.fv:not(.chrome) #bottom{opacity:0;transform:translate(-50%,calc(100% + 16px));pointer-events:none}
+body.fv:not(.chrome) #bottom *{pointer-events:none!important}
+body.fv.chrome #bottom .bar{box-shadow:0 10px 34px rgba(27,27,31,.22),0 1px 2px rgba(27,27,31,.08)}
+/* the handle: a small pill at the bottom edge, so a finger knows where the toolbar lives */
+.fvhandle{display:none}
+body.fv .fvhandle{display:grid;place-items:center;position:fixed;z-index:4;left:50%;bottom:0;transform:translateX(-50%);width:140px;height:26px;padding:0;border:0;background:none;cursor:pointer;opacity:1;transition:opacity .3s}
+body.fv .fvhandle i{display:block;width:44px;height:5px;border-radius:3px;background:rgba(27,27,31,.32);box-shadow:0 0 0 1px rgba(255,255,255,.35)}
+body.fv.chrome .fvhandle{opacity:0;pointer-events:none}
+body.fv:is([data-look=antique],[data-look=candle],[data-look=news],.night) .fvhandle i{background:rgba(241,227,198,.38);box-shadow:0 0 0 1px rgba(0,0,0,.25)}
+@media (hover:hover) and (pointer:fine){body.fv .fvhandle i{opacity:.55}}
+@media (max-width:560px){body:not(.fv) #bView{display:none}body.fv :is(#bFull,.prog,#bZoomIn,#bSound){display:none}}
+@media (prefers-reduced-motion:reduce){body.fv #bottom{transition:opacity .2s}}
+body.fv .lookmenu{max-height:calc(100vh - 86px);overflow-y:auto}
+/* the voice menu too: on a phone held sideways its eight voices and the speed slider are taller than the screen */
+.lamenu{max-height:calc(100vh - 86px);overflow-y:auto;overscroll-behavior:contain}
+/* between phone and laptop widths (tablets upright, small windows) the labels go so the whole bar fits */
+@media (max-width:1040px){.bar .tool span,.prog{display:none}}

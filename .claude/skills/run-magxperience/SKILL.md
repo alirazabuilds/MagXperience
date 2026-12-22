@@ -56,7 +56,7 @@ node .claude/skills/run-magxperience/scripts/journeys.cjs --keep-library --only 
 ```
 
 Journeys (`--only` takes a comma list): `import`, `turns`, `guided`, `contents`, `listen`,
-`shelves`, `phone`. `import` wipes the test browser profile and re-imports the three real documents (or the synthetic ones with `--synthetic`);
+`shelves`, `phone`, `fullview`. `import` wipes the test browser profile and re-imports the three real documents (or the synthetic ones with `--synthetic`);
 later runs can reuse it with `--keep-library`.
 
 | Journey | What a reader does | What is checked |
@@ -67,6 +67,7 @@ later runs can reuse it with `--keep-library`.
 | contents | C, picks an entry; G | Bookmarks show as contents; jump works; page grid opens |
 | listen | A, waits for the voice, opens the voice menu, picks another voice, Esc, Esc | Voice starts; words move; switch keeps the same sentence; no stray sentence in the old voice; Esc closes menu then stops. Time to switch is recorded (ℹ️), since it depends on the machine |
 | shelves | Opens the book and a paper, goes to the back cover, opens the library | Book has chapters; paper outline has numbered sections + "Figures and tables"; magazine shows under Finished |
+| fullview | Presses V with a mouse (1440×900), in an installed-app window (1536×1000), on a touch laptop (1536×864), a tablet both ways round and a phone on its side; waits; brings the toolbar back (mouse near the bottom, or a tap on the handle); opens the look menu; pinches open and closed, drags with two fingers, double taps, swipes; starts Listen; reloads; presses V again | Pages fill the screen (top to bottom, or side to side) and are bigger; the toolbar tucks away and nothing of it can be tapped; it comes back with every tool on screen and tappable; it waits while the look menu is open and tucks away again after; the spot between the fingers stays under them; double tap in and out; swipe turns; finger reading leaves it tucked away; Listen brings it out with the player and keeps it; remembered after reload; V restores the normal view |
 | phone | Same profile as an iPhone 15 (393×659 viewport, touch, DPR 3) | Library loads; magazine opens and is not black; nothing spills off the side; a thumb swipe on the page turns it; landscape isn't black |
 
 Every run also fails on uncaught console errors.
@@ -95,7 +96,7 @@ If you rename these in the app, update `journeys.cjs`:
 `pageRectWorld`, `worldToScreen`), `window.READ.state()` (`on`, `playing`, `idx`, `word`,
 `voice`, `device`), localStorage `mag.lib.v1` (library cache), element ids `#libFile`,
 `#lib [data-k]`, `#lib [data-f]`, `#tocList`, `#grid`, `#bNext`, `#bToc`, `#listenBar` (the player group inside the toolbar; `body.listening` while on),
-`#laVoiceBtn`, `#laVoices`, `#laVoiceList [data-v]`, `#bottom .bar`.
+`#laVoiceBtn`, `#laVoices`, `#laVoiceList [data-v]`, `#bottom .bar`, `#bView`, `#fvHandle`, `#bLook`, `#lookMenu`, `#laPlay`, `#strip`, body classes `fv` / `chrome`, localStorage `mag.fullview`, `window.__read.view` (`zoom`, `zoomTarget`, `tx`, `ty`, `vw`, `vh`).
 
 ## Gotchas
 
