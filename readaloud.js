@@ -824,8 +824,9 @@ function status(t, o = {}) {
 function ring(mode, f) { barEl.dataset.ring = mode || ''; if (mode === 'prog') barEl.style.setProperty('--ring', String(Math.round(f * 1000) / 10)); }
 // in the voice menu: what the voice runs on and how fast this computer makes it
 // The voice report: what this device actually does, on screen, so it can be sent in one screenshot or one copy.
-// Shown with ?ttsstats in the address.
-const STATS_ON = /[?&]ttsstats\b/.test(location.search);
+// Turned on with ?ttsstats in the address (and stays on in this browser until ?ttsstats=0), since opening a
+// magazine from the library drops the rest of the address.
+const STATS_ON = (() => { const m = /[?&]ttsstats(=0)?\b/.exec(location.search); if (m) store.set('mag.ttsStats', m[1] ? '' : '1'); return store.get('mag.ttsStats') === '1'; })();
 function report() {
   if (!STATS_ON) return;
   let el = document.getElementById('ttsStats');
