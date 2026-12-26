@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice speed test · MagXperience</title>
+<style>
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; margin: 0; background: #f4f3ef; color: #1c1c1c; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 6px 0 14px; color: #444; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 0; background: #1c1c1c; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.small { padding: 2px 10px; font-size: 13px; background: #e4e2dc; color: #1c1c1c; }
+  table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 14px; }
+  td, th { text-align: left; padding: 7px 8px; border-bottom: 1px solid #ddd9d0; vertical-align: top; }
+  th { font-weight: 600; color: #555; }
+  td.x { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .good { color: #1d7a36; } .bad { color: #b3261e; }
+  pre { background: #1c1c1c; color: #eee; padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 12px; }
+  #status { font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Voice speed test</h1>
+  <p>Tries each way of running the read-aloud voice on this computer, one after another, and measures how fast it makes speech. Above 1.0× it keeps up with reading; below 1.0× it falls behind and pauses. Keep this tab in front and the laptop plugged in if you can. It takes about 5 to 8 minutes.</p>
+  <button id="go">Start the test</button> <span id="status"></span>
+  <table><thead><tr><th>Setup</th><th>Speed</th><th>Detail</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  <button id="copy" class="small" disabled>Copy results</button>
+  <pre id="out"></pre>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const VOICE = 'af_heart';
+const S1 = 'Clear thinking is a skill, and like any skill it improves with practice.';
+const S2 = 'The agency has set the ambitious goal of making animal testing the exception rather than the norm in preclinical testing by the end of the decade, potentially as early as 2028.';
+const S3 = 'Advocates say the move could trigger a worldwide ripple effect, because given the size of the market, lobbyists argue that the decisions made here will inevitably reshape the standards that drug makers follow in every other country around the world.';
+const HC = navigator.hardwareConcurrency || 4;
+const T = () => performance.now();
+const results = [], clips = [];
+let env = {};
+
+function worker(opts) {
+  return new Promise((res, rej) => {
+    const w = new Worker('tts-worker.js', { type: 'module' }), t0 = T(), waits = new Map(); let id = 0, info = null;
+    const fail = err => { clearTimeout(to); w.terminate(); rej(err); };   // a setup that never loads must not keep running beside the next
+    const to = setTimeout(() => fail(new Error('the voice did not load within 3 minutes')), 180000);
+    w.onmessage = e => { const m = e.data;
+      if (m.type === 'ready') { clearTimeout(to); info = m; res({ w, info, loadMs: T() - t0, say }); }
+      else if (m.type === 'error') fail(new Error(m.message));
+      else if (m.type === 'audio' || m.type === 'fail') { const r = waits.get(m.id); waits.delete(m.id); r && r(m); } };
+    const say = text => new Promise(r => { const i = ++id; const t = T(); waits.set(i, m => r(m.type === 'audio' ? { pcm: m.pcm, sr: m.sr, ms: T() - t } : { err: m.message })); w.postMessage({ type: 'gen', id: i, text, voice: VOICE, speed: 1, device: opts.device, safe: opts.safe, threads: opts.threads }); });
+    w.postMessage({ type: 'load', device: opts.device, safe: opts.safe, threads: opts.threads });
+  });
+}
+const secs = a => a.pcm ? a.pcm.length / a.sr : 0;
+const nan = a => { if (!a.pcm) return 0; let n = 0; for (let i = 0; i < a.pcm.length; i += 101) if (a.pcm[i] !== a.pcm[i]) n++; return n; };
+
+function row(name, x, detail, clip) {
+  const tr = document.createElement('tr');
+  const td = (t, c) => { const d = document.createElement('td'); d.textContent = t; if (c) d.className = c; tr.append(d); return d; };
+  td(name); td(x == null ? '–' : x.toFixed(2) + '×', 'x ' + (x == null ? '' : x >= 1.1 ? 'good' : 'bad')); td(detail);
+  const c = td('');
+  if (clip) { const b = document.createElement('button'); b.className = 'small'; b.textContent = 'Play'; b.onclick = () => play(clip); c.append(b); }
+  $('rows').append(tr);
+}
+let ac = null;
+function play(a) { ac = ac || new AudioContext(); const b = ac.createBuffer(1, a.pcm.length, a.sr); b.copyToChannel(a.pcm, 0); const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); s.start(); }
+
+async function one(name, opts) {
+  $('status').textContent = 'Testing: ' + name + '…';
+  let v;
+  try {
+    v = await worker(opts);
+    const texts = opts.long ? [S1, S2, S3] : [S1, S2];
+    const outs = []; for (const t of texts) outs.push(await v.say(t));
+    const bad = outs.find(o => o.err); if (bad) throw new Error(bad.err);
+    const sp = outs.reduce((a, o) => a + secs(o), 0), ms = outs.reduce((a, o) => a + o.ms, 0), x = sp * 1000 / ms;
+    const detail = `${v.info.device}${v.info.threads ? ', ' + v.info.threads + ' threads' : ''}, ${v.info.model}; loaded in ${(v.loadMs / 1000).toFixed(1)} s; ` + outs.map(o => `${secs(o).toFixed(1)} s in ${(o.ms / 1000).toFixed(1)} s`).join(', ') + (outs.some(nan) ? '; BROKEN AUDIO (NaN)' : '');
+    results.push({ name, x: +x.toFixed(2), detail });
+    row(name, x, detail, opts.long ? outs[outs.length - 1] : null);
+  } catch (e) { results.push({ name, x: null, detail: 'failed: ' + (e && e.message || e) }); row(name, null, 'failed: ' + (e && e.message || e)); }
+  finally { if (v) v.w.terminate(); }
+  await new Promise(r => setTimeout(r, 1500));   // let memory settle between runs
+}
+async function pair(name, opts) {   // two voice workers at once: total speed
+  $('status').textContent = 'Testing: ' + name + '…';
+  let a, b;
+  try {
+    // keep each worker as soon as it is up, so a failure of the other still lets both be stopped below
+    const pa = worker(opts).then(v => (a = v)), pb = worker(opts).then(v => (b = v));
+    await Promise.all([pa, pb]).catch(async e => { await Promise.allSettled([pa, pb]); throw e; });
+    await Promise.all([a.say(S1), b.say(S1)]);
+    const t = T(); const [oa, ob] = await Promise.all([a.say(S2), b.say(S2)]); const ms = T() - t;
+    const x = (secs(oa) + secs(ob)) * 1000 / ms;
+    const detail = `2 workers × ${a.info.threads} threads together; each ${(secs(oa) * 1000 / oa.ms).toFixed(2)}× and ${(secs(ob) * 1000 / ob.ms).toFixed(2)}×`;
+    results.push({ name, x: +x.toFixed(2), detail }); row(name, x, detail);
+  } catch (e) { results.push({ name, x: null, detail: 'failed: ' + (e && e.message || e) }); row(name, null, 'failed: ' + (e && e.message || e)); }
+  finally { a && a.w.terminate(); b && b.w.terminate(); }
+  await new Promise(r => setTimeout(r, 1500));
+}
+async function environment() {
+  env = { isolated: self.crossOriginIsolated, cores: HC, memoryGB: navigator.deviceMemory || '?', ua: navigator.userAgent };
+  try { const bt = await navigator.getBattery(); env.battery = `${Math.round(bt.level * 100)}%, ${bt.charging ? 'plugged in' : 'on battery'}`; } catch (e) { env.battery = '?'; }
+  try { const ad = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); env.gpu = ad ? [ad.info && ad.info.vendor, ad.info && ad.info.architecture, ad.info && ad.info.description].filter(Boolean).join(' ') || 'yes' : 'none'; } catch (e) { env.gpu = '?'; }
+  env.visible = document.visibilityState;
+}
+function text() {
+  return ['Voice speed test', `isolated: ${env.isolated ? 'yes' : 'NO'} · cores: ${env.cores} · memory: ${env.memoryGB} GB · battery: ${env.battery} · graphics: ${env.gpu}`,
+    ...results.map(r => `${r.name}: ${r.x == null ? '–' : r.x + '×'} · ${r.detail}`),
+    `tab hidden during test: ${env.hidden ? 'yes (results may be slow)' : 'no'}`, env.ua].join('\n');
+}
+// the app's service worker makes the page cross-origin isolated (needed for more than one thread)
+if ('serviceWorker' in navigator && !self.crossOriginIsolated) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!sessionStorage.getItem('bench.reload')) { sessionStorage.setItem('bench.reload', '1'); location.reload(); } });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') env.hidden = true; });
+$('go').onclick = async () => {
+  $('go').disabled = true; $('rows').textContent = ''; results.length = 0;
+  await environment();
+  if (!env.isolated) { $('status').textContent = 'This page isn’t isolated yet: reloading once…'; setTimeout(() => location.reload(), 1500); return; }
+  const cpu = { device: 'wasm', safe: false };
+  await one('Processor, full model, 1 thread', { ...cpu, threads: 1 });
+  await one('Processor, full model, 2 threads', { ...cpu, threads: 2 });
+  await one('Processor, full model, 4 threads (today)', { ...cpu, threads: 4 });
+  if (HC >= 8) await one(`Processor, full model, ${Math.min(8, HC - 2)} threads`, { ...cpu, threads: Math.min(8, HC - 2) });
+  await one('Processor, 8-bit model, 4 threads (the old voice)', { device: 'wasm', safe: true, threads: 4 });
+  await pair('Processor, 2 workers × 2 threads', { ...cpu, threads: 2 });
+  await one('Graphics card, full model', { device: 'webgpu', safe: false, long: true });
+  $('status').textContent = 'Done. Press Copy results and paste them in the chat.';
+  $('copy').disabled = false; $('out').textContent = text();
+};
+$('copy').onclick = () => navigator.clipboard.writeText(text()).then(() => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy results', 1500); });
+</script>
+</body>
+</html>

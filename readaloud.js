@@ -23,23 +23,117 @@ const opts = {
 };
 const AHEAD = Math.max(2, Math.min(20, +(/[?&]ttsahead=(\d+)/.exec(location.search) || [])[1] || 3));
 const DEBUG = /[?&]ttsdebug\b/.test(location.search);
-// Phones (and computers short of memory) get the small version of the voice (~90 MB, on the processor):
-// the big graphics-card one (~310 MB) can be more than a phone browser allows a page, and the page crashes.
-// If loading the voice ever stopped half-way without the page closing normally (a crash), the small one is
-// used from then on, and the voice is not loaded again by itself.
+// Every device gets the full voice, served by the app in a packed form (84 MB; ~330 MB of memory once unpacked).
+// Phones run it on the processor: the graphics-card version can be more than a phone browser allows a page.
+// Computers short of memory get the small 8-bit version (~90 MB, slower). If loading the voice ever stopped
+// half-way without the page closing normally (a crash), the small one is used from then on, and the voice is
+// not loaded again by itself.
 const MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 const CRASHED = !!store.get('mag.ttsLoad');
 const CRASHES = (+store.get('mag.ttsCrashes') || 0) + (CRASHED ? 1 : 0);
 if (CRASHED) { store.set('mag.ttsCrashes', String(CRASHES)); store.set('mag.ttsSafe', '1'); store.set('mag.ttsLoad', ''); try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} }
-const SAFE = MOBILE || (navigator.deviceMemory && navigator.deviceMemory <= 4) || store.get('mag.ttsSafe') === '1';
-let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE ? 'wasm' : (store.get('mag.ttsDevice') || 'auto');
+const SAFE = (navigator.deviceMemory && navigator.deviceMemory <= 4) || store.get('mag.ttsSafe') === '1';
+const raTestQ = (() => { try { return location.search + '&' + (sessionStorage.getItem('mag.testq') || ''); } catch (e) { return location.search; } })();   // test switches (see index.html)
+let WANT_DEVICE = (/[?&]ttsdevice=(webgpu|wasm)\b/.exec(raTestQ) || [])[1] ||   // ?ttsdevice=… for a test, not saved
+  (/[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wasm' : (store.get('mag.ttsDevice2') || 'auto'));   // a new key: choices saved before Intel graphics were used (mag.ttsDevice) no longer apply
 addEventListener('pagehide', () => { try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} });
+// Three levels, as the Kokoro demo does it: the full voice on the graphics card where the browser offers one; else
+// on the processor (also the full voice: on a 12-core laptop it was faster there than the 8-bit one, 0.87x vs 0.53x
+// speech; the 8-bit one is kept for computers short of memory); and where even that is too slow, so the natural
+// voice would pause between sentences, this browser's own voice (instant, less natural). Which level a device needs
+// is measured on its first sentences (judge) and remembered; the voice menu can try the natural voice again.
+const BASIC_CUT = +(/[?&]ttscut=([\d.]+)/.exec(raTestQ) || [])[1] || 0.9;   // speed (x speech) below which the natural voice can't keep up
+let BASIC = 'speechSynthesis' in self && (store.get('mag.ttsBasic') === '1' || !self.WebAssembly ||
+  (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) || (navigator.deviceMemory && navigator.deviceMemory <= 2));
+if ('speechSynthesis' in self) { speechSynthesis.getVoices(); speechSynthesis.addEventListener?.('voiceschanged', () => speechSynthesis.getVoices()); }
 
 // ---------- the voice engine (workers) ----------
-// One worker on a graphics card. Without one, a few workers share the sentences, one per spare core.
+// One worker, on the graphics card or on several processor cores. If this computer then makes speech slower than
+// it is spoken, more workers are added (each its own copy of the voice, ~330 MB), as far as its cores allow.
+// Without cross-origin isolation each worker has one core, so two start at once.
 let engine = 'off';                          // off | loading | ready | error
 const pool = [], jobs = [], waiting = new Map();
 let jobSeq = 0;
+const HC = navigator.hardwareConcurrency || 4;
+// per worker: on 8+ cores more threads help (a 12-core Iris Xe laptop: 4 threads 0.87x, 8 threads 1.03x), leaving a few for the page
+const THREADS = !self.crossOriginIsolated ? 1 : HC >= 8 ? Math.min(8, HC - 4) : Math.max(1, Math.min(4, HC - 1));
+const MAXW = SAFE || MOBILE ? 1 : Math.max(1, Math.min(navigator.deviceMemory && navigator.deviceMemory < 8 ? 2 : 3, Math.floor((self.crossOriginIsolated ? HC - 1 : HC) / Math.max(THREADS, self.crossOriginIsolated ? 1 : 2))));
+// what the voice report (?ttsstats) shows
+const stats = { made: [], gaps: [], readyMs: 0, threads: 0, model: '' };
+// speed of all workers together, as a multiple of speaking speed (1 = just keeps up)
+function speedX() {
+  const n = pool.filter(x => x.ready).length, m = stats.made.slice(-6);
+  if (m.length) { const sp = m.reduce((a, x) => a + x[0], 0), mk = m.reduce((a, x) => a + x[1], 0); return mk ? n * sp / mk : 0; }   // measured: seconds said per second of work
+  return pace.mpc ? n * 65 / (pace.mpc * (opts.speed || 1)) : 0;
+}
+// slower than speech (or barely keeping up): add a worker, one at a time, while cores allow
+function grow() {
+  if (engine !== 'ready' || S.device !== 'wasm' || pool.length >= MAXW || pool.some(x => !x.ready)) return;
+  if (stats.made.length < 2 || speedX() >= 1.25) return;
+  if (DEBUG) console.log('[tts] slower than speech (' + speedX().toFixed(2) + 'x): adding a worker');
+  spawn(false);
+}
+// after a few sentences on this device: too slow for the natural voice? Graphics card -> processor -> browser voice
+function judge() {
+  const why = t => { stats.judge = t; };
+  if (BASIC) return why('browser voice');
+  if (engine !== 'ready') return why('waiting for the voice');
+  if (!('speechSynthesis' in self) || !speechSynthesis.getVoices().length) return why('off: this browser has no voices of its own');
+  if (store.get('mag.ttsNatural') === '1') return why('off: natural voice chosen in the menu');   // after 'Try the natural voice'
+  if (pool.some(x => !x.ready) || (S.device === 'wasm' && pool.length < MAXW && speedX() < 1.25)) return why('waiting: adding a worker');
+  // only sentences made while the page was in front: a hidden tab is slowed down by the browser
+  const m = stats.made.slice((stats.since || 0) + 1).filter(v => v[3] !== 0).slice(-6);   // the very first can include warm-up
+  if (m.length < 5) return why(`measuring (${m.length} of 5 sentences made with the page in front)`);
+  const n = pool.filter(x => x.ready).length, x = n * m.reduce((a, v) => a + v[0], 0) / (m.reduce((a, v) => a + v[1], 0) || 1);
+  if (x >= BASIC_CUT) return why(`ok (${x.toFixed(2)}x)`);
+  if (DEBUG) console.log('[tts] too slow for the natural voice on', S.device, x.toFixed(2) + 'x');
+  why(`too slow (${x.toFixed(2)}x)`);
+  if (S.device === 'webgpu') { flashNote('The graphics chip is slow here, so the voice moves to the processor.'); switchDevice('wasm'); return; }
+  useBasic(true);
+}
+function useBasic(on) {
+  const it = S.cur, wi = S.on ? currentWord() : 0;
+  S.epoch++; stopSource();
+  BASIC = on; store.set('mag.ttsBasic', on ? '1' : '');
+  for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0; engine = 'off';
+  for (const k of [...inflight.keys()]) settle(k, null);
+  for (const r of waiting.values()) r(null); waiting.clear();
+  stats.made.length = 0; stats.since = 0;
+  if (on) flashNote("This device is too slow for the natural voice without pauses, so it's using the browser's own voice. You can try the natural voice again in the voice menu.");
+  else startEngine();
+  info(); setVoiceName(); restartHere(it, wi);
+}
+// this browser's own voice: the best English one it has (the "Natural"/online ones are much better than the rest)
+function basicVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
+  const us = v => /en[-_]US/i.test(v.lang);
+  return vs.find(v => /natural/i.test(v.name) && us(v)) || vs.find(v => /natural|online/i.test(v.name)) || vs.find(v => /google/i.test(v.name) && us(v)) ||
+    vs.find(v => /samantha|ava|allison|aria|jenny/i.test(v.name)) || vs.find(v => v.default && us(v)) || vs.find(us) || vs[0] || null;
+}
+function speakBasic(it, ep) {
+  const W = it.words, tot = W.reduce((a, w) => a + w.wt + w.pause, 0) || 1;
+  // word times guessed from syllables, then pinned to the voice's own word events where the browser sends them
+  const est = it.text.length * 0.068 / opts.speed; let acc = 0;
+  it.times = W.map(w => { const a = acc / tot * est; acc += w.wt; const b = acc / tot * est; acc += w.pause; return [a, b]; });
+  const u = new SpeechSynthesisUtterance(it.text), v = basicVoice();
+  u.lang = v ? v.lang : 'en-US'; try { if (v) u.voice = v; } catch (e) {}
+  u.rate = opts.speed;
+  const nWords = it.text.split(/\s+/).length;
+  const fake = { onended: null, stop() { speechSynthesis.cancel(); } };
+  u.onstart = () => { if (S.src === fake) S.t0 = audio().currentTime; };
+  u.onboundary = e => {
+    if (S.src !== fake || e.name && e.name !== 'word') return;
+    const before = it.text.slice(0, e.charIndex).split(/\s+/).length - 1;
+    const wi = Math.min(W.length - 1, Math.round(before * W.length / nWords));
+    S.t0 = audio().currentTime - it.times[wi][0];
+  };
+  u.onend = u.onerror = () => { if (S.src !== fake) return; const f = fake.onended; if (f) f(); };
+  fake.onended = () => { S.src = null; S.idx++; S.endAt = 0; playNext(); };
+  S.src = fake; S.cur = it; S.t0 = audio().currentTime + 0.1; S.dur = est;
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+  remember(it); status(''); ring(''); mediaMeta(it);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) for (const x of pool) x.hidAt = performance.now(); });
 function spawn(first) {
   const w = new Worker('tts-worker.js', { type: 'module' });
   const slot = { w, busy: null, ready: false, t0: performance.now() };
@@ -47,14 +141,12 @@ function spawn(first) {
     const m = e.data;
     if (m.type === 'progress') { if (first && engine === 'loading' && m.total > 4e6 && m.loaded < m.total * 0.995) { loadMsg = `Downloading the voice · first time only · ${Math.round(m.loaded / 1048576)} of ${Math.round(m.total / 1048576)} MB`; loadRing = m.loaded / m.total; status(loadMsg); ring('prog', loadRing); } else if (first && engine === 'loading' && loadRing != null) { loadMsg = 'Getting the voice ready…'; loadRing = null; status(loadMsg); ring('spin'); } }
     else if (m.type === 'ready') {
-      slot.ready = true; if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
+      slot.ready = true; if (first) { stats.readyMs = Math.round(performance.now() - slot.t0); stats.threads = m.threads || 1; stats.model = m.model || ''; } if (!first) pace.start = pace.start * 0.5 + (performance.now() - slot.t0) * 0.5; if (DEBUG) console.log('[tts] worker ready in', Math.round(performance.now() - slot.t0), 'ms', m.device, self.crossOriginIsolated ? 'isolated' : 'one thread');
       if (first) {
-        engine = 'ready'; S.device = m.device; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
+        engine = 'ready'; stats.since = stats.made.length; S.device = m.device; S.gpuSmall = m.device === 'webgpu' && !/nvidia|amd|apple/.test(m.gpu || ''); stats.gpu = m.gpu || ''; info(); try { localStorage.removeItem('mag.ttsLoad'); localStorage.removeItem('mag.ttsCrashes'); } catch (e) {} if (S.on && !S.src) { status(''); ring(S.playing ? 'spin' : ''); }
         if (m.device === 'wasm') {
-          // cross-origin isolated, one worker already uses several cores; otherwise a few single-core workers share the work
-          const hc = navigator.hardwareConcurrency || 4;
-          const extra = SAFE ? 0 : self.crossOriginIsolated ? (hc >= 8 ? 1 : 0) : Math.max(0, Math.min(2, Math.floor(hc / 2) - 1));
-          for (let i = 0; i < extra; i++) spawn(false);
+          // without isolation one core per worker is surely too slow: start a second at once (more come if needed)
+          if (!self.crossOriginIsolated && MAXW > 1) spawn(false);
         }
       }
       dispatch();
@@ -64,17 +156,18 @@ function spawn(first) {
       engineFailed('The voice could not load. Check the connection, then press play to try again.');
     }
     else if (m.type === 'audio' || m.type === 'fail') {
-      if (m.ms && slot.busyLen) { const v = m.ms / slot.busyLen; pace.mpc = pace.mpc ? pace.mpc * 0.7 + v * 0.3 : v; store.set('mag.ttsPace', pace.mpc.toFixed(1));  if (!menu.hidden) info(); }
+      if (m.ms && slot.busyLen) { const v = m.ms / slot.busyLen; pace.mpc = pace.mpc ? pace.mpc * 0.7 + v * 0.3 : v; store.set('mag.ttsPace2', pace.mpc.toFixed(1));  if (!menu.hidden) info(); }
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
       if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
+      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot), document.hidden || slot.hidAt > slot.busyAt ? 0 : 1]); if (stats.made.length > 400) { stats.made.shift(); stats.since = Math.max(0, (stats.since || 0) - 1); } report(); grow(); judge(); }
       settle(slot.key, m.type === 'audio' ? m : null);
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
     }
   };
   w.onerror = () => { if (first) engineFailed('The voice could not start in this browser.'); };
-  w.postMessage({ type: 'load', device: first ? WANT_DEVICE : 'wasm' });
+  w.postMessage({ type: 'load', device: first ? WANT_DEVICE : 'wasm', safe: SAFE, threads: THREADS });
   pool.push(slot);
   return slot;
 }
@@ -89,7 +182,7 @@ function engineFailed(msg) {
   status(msg, { ms: 8000 }); ring('');
 }
 function startEngine() {
-  if (pool.length) return;
+  if (pool.length || BASIC) return;
   store.set('mag.ttsLoad', String(Date.now()));
   engine = 'loading'; loadMsg = 'Getting the voice ready…'; loadRing = null; status(loadMsg); ring('spin');
   spawn(true);
@@ -99,7 +192,8 @@ function dispatch() {
     if (!jobs.length) return;
     if (slot.busy || (!slot.ready && pool.indexOf(slot) > 0)) continue;
     const j = jobs.shift(); slot.busy = j.id; slot.key = j.key; slot.busyAt = performance.now(); slot.busyLen = j.text.length;
-    slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE });
+    slot.w.postMessage({ type: 'gen', id: j.id, text: j.text, voice: j.voice, speed: j.speed, device: WANT_DEVICE, safe: SAFE, threads: THREADS });
+    if (DEBUG) console.log('[tts] gen', pool.indexOf(slot), j.spec ? 'spec' : '', j.voice, JSON.stringify(j.text.slice(0, 60)));
   }
 }
 function synth(text, now, spec) {    // now: the sentence the listener is waiting for goes to the front; spec: made ahead on a guess
@@ -175,6 +269,7 @@ function freeStale() {
     if (!slot.busy || waiting.has(slot.busy)) continue;
     const left = slot.busyLen * (pace.mpc || 60) - (performance.now() - slot.busyAt);
     if (left < pace.start * 1.2) continue;          // nearly done: quicker to let it finish
+    if (DEBUG) console.log('[tts] stopping a busy worker', Math.round(left), 'ms of work left');
     settle(slot.key, null); slot.w.terminate(); pool.splice(pool.indexOf(slot), 1); spawn(false);
   }
 }
@@ -304,7 +399,7 @@ function splitLong(ws, limit = 280, hard) {
   const len = ws.reduce((s, w) => s + w.s.length + 1, 0);
   if (len <= limit || ws.length < 12) return [ws];
   let best = -1, bd = 1e9;
-  for (let i = 4; i < ws.length - 4; i++) if (/[;:,—–)]$/.test(ws[i].s)) { const d = Math.abs(i - ws.length / 2); if (d < bd) { bd = d; best = i + 1; } }
+  for (let i = 4; i < ws.length - 4; i++) if (/[;:,—–)|•·]$/.test(ws[i].s)) { const d = Math.abs(i - ws.length / 2); if (d < bd) { bd = d; best = i + 1; } }
   // no breath to cut at: only a sentence too long for the voice (it stops after ~500 sounds) is cut in the middle
   if (best < 0 && len > 400) best = Math.round(ws.length / 2);
   if (best < 0) return [ws];
@@ -312,8 +407,9 @@ function splitLong(ws, limit = 280, hard) {
 }
 // How fast this computer makes speech, learnt as it goes: ms of work per character, and how long a worker takes to start.
 // About 65 ms a character is real time. On a slow machine sentences are voiced in shorter phrases so the voice never waits.
-const pace = { mpc: Math.max(0, +store.get('mag.ttsPace') || 0), start: 4000 };   // remembered between visits
-function phraseLimit() { const r = pace.mpc / 65; return !pace.mpc || r < 0.5 ? 280 : 170; }
+const pace = { mpc: Math.max(0, +store.get('mag.ttsPace2') || 0), start: 4000 };   // remembered between visits
+// built-in graphics (Intel) can garble long sentences (onnxruntime issue 29807): always short phrases there
+function phraseLimit() { if (S.gpuSmall) return 160; const r = pace.mpc / 65; return !pace.mpc || r < 0.5 ? 280 : 170; }
 function fitToSpeed(i) {
   const it = S.list[i]; if (!it || it.art || it.job || it.res) return;
   const lim = phraseLimit(); if (it.text.length <= lim) return;
@@ -551,12 +647,31 @@ function quickStart(i = 0, rest) {
   const src = rest && rest[0] !== it.words[0] ? { ...it, cont: true } : it;   // carrying on mid-sentence
   if (parts.length > 1 || rest) S.list.splice(i, 1, ...pieces(src, parts));
 }
-// the first words come sooner when they are voiced on their own, but only up to a natural breath (a comma,
-// a dash): never in the middle of a phrase
-function splitStart(ws) {
+// The first words come sooner when they are voiced on their own: a short first phrase, then pieces that grow
+// (each up to about three times the one before), so every piece is ready before the one ahead of it ends.
+// Cuts go only at a natural breath (a comma, a dash) or, failing that, just before a word that starts a new
+// phrase ("and", "which", "because", "with"...): never in the middle of a phrase.
+const OPENS = new Set('and but or nor so yet that which who whom whose when where while because although though if unless as since until with without from into about after before during through across among between'.split(' '));
+const OPENS2 = new Set('in on at of for to by like than'.split(' '));
+function cutIn(ws, lo, hi) {
   const br = w => w.pause != null ? w.pause : (w.join || w.glue ? 0 : PAUSE(w.s));
-  if (ws.length >= 9) for (let j = 2; j < Math.min(ws.length - 4, 12); j++) if (br(ws[j])) return [ws.slice(0, j + 1), ws.slice(j + 1)];
-  return [ws];
+  hi = Math.min(hi, ws.length - 4);
+  for (let j = lo; j < hi; j++) if (br(ws[j])) return j;
+  const bare = w => w.s.toLowerCase().replace(/[^a-z]/g, ''), small = w => OPENS.has(bare(w)) || OPENS2.has(bare(w)) || /^(a|an|the)$/.test(bare(w));
+  const opens = (j, set) => { const nx = ws[j + 1]; return nx && !ws[j].join && !ws[j].glue && !small(ws[j]) && set.has(bare(nx)); };
+  for (const set of [OPENS, OPENS2]) for (let j = Math.max(lo, 2); j < hi; j++) if (opens(j, set)) return j;
+  return -1;
+}
+function splitStart(ws) {
+  const parts = []; let rest = ws, lo = 2, hi = 12;
+  while (rest.length >= 9 && parts.length < 3) {
+    const j = cutIn(rest, lo, hi); if (j < 0) break;
+    parts.push(rest.slice(0, j + 1)); rest = rest.slice(j + 1);
+    const n = j + 1; if (rest.length <= n * 3) break;
+    lo = Math.ceil(n * 1.5); hi = n * 3 + 1;
+  }
+  parts.push(rest);
+  return parts;
 }
 function stopSource() { if (S.src) { S.src.onended = null; try { S.src.stop(); } catch (e) {} S.src = null; } }
 async function playNext() {
@@ -574,6 +689,8 @@ async function playNext() {
     setTimeout(() => { if (ep !== S.epoch || !S.playing || S.cur !== it) return; S.idx++; S.cur = null; playNext(); }, it.fig ? it.hold * 1000 : 2600);
     return;
   }
+  if (BASIC && !speechSynthesis.getVoices().length) { BASIC = false; startEngine(); info(); setVoiceName(); }   // no voices to fall back on after all
+  if (BASIC) { speakBasic(it, ep); return; }
   if (it.res && (it.res.voice !== opts.voice || it.res.speed !== opts.speed)) { it.res = null; it.job = null; }   // never another voice
   if (!it.job) { fitToSpeed(S.idx); it = S.list[S.idx]; it.job = synth(it.text, true); }
   if (!it.res) {
@@ -595,7 +712,8 @@ async function playNext() {
       const sl = pool.find(x => x.busy === nx.job.id), dur = it.res.pcm.length / it.res.sr;
       const eta = sl ? (sl.busyAt + sl.busyLen * (pace.mpc || 100) - performance.now()) / 1000 : 1e9;
       it.flowSince = it.flowSince || performance.now();
-      if (eta > dur - 0.2 && performance.now() - it.flowSince < 25000) {
+      // but never for long: on a computer slower than the voice, a short pause mid-sentence beats a long silence
+      if (eta > dur - 0.2 && performance.now() - it.flowSince < 5000) {
         ring('spin'); if (performance.now() - it.flowSince > 1500) status(S.endAt ? 'The voice is catching up…' : 'Starting…');
         setTimeout(() => { if (ep === S.epoch && S.playing && !S.src) playNext(); }, 150); return;
       }
@@ -616,6 +734,7 @@ async function playNext() {
     playNext();
   };
   src.start(c.currentTime + 0.05);
+  if (S.endAt) { stats.gaps.push(Math.round(performance.now() - S.endAt)); if (stats.gaps.length > 200) stats.gaps.shift(); report(); }
   if (DEBUG) console.log('[tts] play', JSON.stringify({ i: S.idx, gap: Math.round(performance.now() - (S.endAt || performance.now())), dur: +buf.duration.toFixed(2), cont: !!it.cont, flows: !!it.flows, text: it.text.slice(0, 70) }));
   remember(it); status(''); ring(''); mediaMeta(it);
 }
@@ -733,7 +852,7 @@ function drawMarks() {
 // column guided reading is on), so pressing Listen starts speaking straight away.
 let warmK = -1, warmSince = 0, warmDone = '';
 function prewarm(now) {
-  if (S.on || engine !== 'ready' || !MAG.text || R.busy()) return;
+  if (S.on || BASIC || engine !== 'ready' || !MAG.text || R.busy()) return;
   const k = R.settledSpread(), st = guide.on && guide.spread === k ? guide.stops[guide.idx] : null;
   const key = k + ':' + (st ? guide.idx : '');
   if (key !== warmK) { warmK = key; warmSince = now; dropWarm(); return; }
@@ -784,13 +903,49 @@ function status(t, o = {}) {
 // the ring round the play button: '' none, 'spin' working on it, 'prog' downloading (f = 0..1)
 function ring(mode, f) { barEl.dataset.ring = mode || ''; if (mode === 'prog') barEl.style.setProperty('--ring', String(Math.round(f * 1000) / 10)); }
 // in the voice menu: what the voice runs on and how fast this computer makes it
+// The voice report: what this device actually does, on screen, so it can be sent in one screenshot or one copy.
+// Turned on with ?ttsstats in the address (and stays on in this browser until ?ttsstats=0), since opening a
+// magazine from the library drops the rest of the address.
+const STATS_ON = (() => { const m = /[?&]ttsstats(=0)?\b/.exec(location.search); if (m) store.set('mag.ttsStats', m[1] ? '' : '1'); return store.get('mag.ttsStats') === '1'; })();
+if (STATS_ON && navigator.getBattery) navigator.getBattery().then(b => { const f = () => { stats.power = b.charging ? "plugged in" : "on battery " + Math.round(b.level * 100) + "%"; }; f(); b.addEventListener("chargingchange", f); }).catch(() => {});
+function report() {
+  if (!STATS_ON) return;
+  let el = document.getElementById('ttsStats');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'ttsStats';
+    el.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;max-width:360px;padding:10px 12px;border-radius:10px;background:rgba(20,20,22,.88);color:#eee;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;pointer-events:auto;max-height:80vh;overflow:auto';
+    const pre = document.createElement('div'); pre.className = 'body'; el.append(pre);
+    const b = document.createElement('button'); b.textContent = 'Copy report'; b.style.cssText = 'margin-top:6px;font:inherit;padding:3px 8px;border-radius:6px;border:0;cursor:pointer;background:#eee;color:#111';
+    b.onclick = e => { e.stopPropagation(); navigator.clipboard.writeText(el.querySelector('.body').textContent).then(() => { b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy report', 1500); }, () => {}); };
+    el.append(b); document.body.append(el);
+  }
+  const ready = pool.filter(x => x.ready).length, g = stats.gaps.filter(v => v > 400);
+  const last = stats.made.map(([sp, mk, w, v]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}${v === 0 ? ' (page hidden)' : ''}`).join('\n');
+  el.querySelector('.body').textContent = [
+    'Voice report',
+    `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB${stats.power ? ' · ' + stats.power : ''}`,
+    `engine: ${BASIC ? "browser voice · " : ''}${engine} · ${S.device || '-'}${stats.gpu ? ' (' + stats.gpu + ')' : ''} · ${stats.model || '-'} · workers: ${ready}/${pool.length} (max ${MAXW}) × ${stats.threads || '-'} threads`,
+    `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'} · asked for: ${WANT_DEVICE}`,
+    `level check: ${stats.judge || '-'}${document.hidden ? ' · page hidden now' : ''}`,
+    `speed, all workers: ${speedX() ? speedX().toFixed(2) + '× speech' : '-'}`,
+    `gaps over 0.4 s: ${g.length} of ${stats.gaps.length} · silence ${(g.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s · longest ${(Math.max(0, ...stats.gaps) / 1000).toFixed(1)} s`,
+    `sentences (all ${stats.made.length}):`, last || '  -',
+    navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')].join('\n');
+}
+if (STATS_ON) setInterval(report, 2000);
 function info() {
   const el = $('laInfo'); if (!el) return;
+  if (BASIC) {
+    el.innerHTML = ''; el.append("Uses this browser's own voice: this device is too slow for the natural voice without pauses");
+    if (self.WebAssembly) { const b = document.createElement('button'); b.className = 'laswitch'; b.textContent = 'Try the natural voice'; b.onclick = e => { e.stopPropagation(); store.set('mag.ttsNatural', '1'); useBasic(false); }; el.append(b); }
+    return;
+  }
   if (engine !== 'ready') { el.textContent = ''; return; }
-  const where = S.device === 'webgpu' ? 'the graphics card' : 'the processor';
-  const x = pace.mpc ? (65 / pace.mpc) : 0;
+  const n = pool.filter(x => x.ready).length, th = stats.threads || 1;
+  const where = S.device === 'webgpu' ? 'the graphics card' : `the processor (${n > 1 ? n + ' × ' : ''}${th} core${th > 1 ? 's' : ''})`;
+  const x = speedX();
   el.innerHTML = '';
-  el.append(`Runs on ${where}` + (x ? ` · ${x >= 10 ? Math.round(x) : x.toFixed(1)}× faster than speech` : ''));
+  el.append(`Runs on ${where}` + (!x ? "" : x >= 1.05 ? ` · ${x >= 10 ? Math.round(x) : x.toFixed(1)}× faster than speech` : x > 0.95 ? " · about as fast as speech" : ` · ${x.toFixed(1)}× the speed of speech`));
   // where there is a graphics card, it can be tried (or left) by hand
   if ('gpu' in navigator && !MOBILE) {
     const b = document.createElement('button'); b.className = 'laswitch';
@@ -800,14 +955,14 @@ function info() {
   }
 }
 function switchDevice(d) {
-  store.set('mag.ttsDevice', d); WANT_DEVICE = d;
+  store.set('mag.ttsDevice2', d); WANT_DEVICE = d; S.device = '';
   // hold the place and stop playback first, so nothing below reads as a failed sentence and skips ahead
   const it = S.cur, wi = S.on ? currentWord() : 0;
   S.epoch++; stopSource();
   for (const x of pool) x.w.terminate(); pool.length = 0; jobs.length = 0; engine = 'off';
   for (const k of [...inflight.keys()]) settle(k, null);
   for (const r of waiting.values()) r(null); waiting.clear();
-  memo.clear(); pace.mpc = 0;
+  memo.clear(); pace.mpc = 0; stats.since = stats.made.length;
   info(); startEngine();
   // the sound kept from the other device goes too, or a faulty graphics card's recordings would keep playing
   sayCache.clear().then(() => restartHere(it, wi));
@@ -854,7 +1009,7 @@ function play(at) {
   seekTo(k, guide.stops[guide.idx], at);
 }
 function pause(msg) {
-  S.playing = false; setPlayIcon(false);
+  S.playing = false; setPlayIcon(false); S.endAt = 0;   // a pause you chose is not a gap
   stopSource();            // the paused sentence starts over on play; the ones made ahead are kept
   if (mediaEl) mediaEl.pause();
   status(msg || '', { ms: 3000 }); ring(''); clearMarks();
@@ -907,7 +1062,7 @@ sp.oninput = () => showSpeed(sp.value);
 sp.onchange = () => { opts.speed = +sp.value; store.set('mag.ttsSpeed', String(opts.speed)); restartHere(); };
 const menu = $('laVoices'), vlist = $('laVoiceList'), vbtn = $('laVoiceBtn');
 vlist.innerHTML = VOICES.map(v => `<button role="menuitemradio" data-v="${v[0]}" aria-checked="${v[0] === opts.voice}"><b>${v[1]}</b><small>${v[2]}</small></button>`).join('');
-const setVoiceName = () => { const v = VOICES.find(v => v[0] === opts.voice); $('laVoiceName').textContent = v[1]; };
+const setVoiceName = () => { const v = VOICES.find(v => v[0] === opts.voice); $('laVoiceName').textContent = BASIC ? 'Browser voice' : v[1]; };
 setVoiceName();
 const setMenu = o => {
   if (o) { info(); const b = vbtn.getBoundingClientRect(), f = $('bottom').getBoundingClientRect(); menu.style.left = Math.round(b.left + b.width / 2 - f.left) + 'px'; }

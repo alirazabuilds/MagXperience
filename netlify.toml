@@ -4,6 +4,8 @@
 # voice download and offline cache are separate from the live app's.
 [build]
   publish = "."
-  command = ""
+  # Netlify can fetch the pull request a moment before GitHub has moved it to the new commit, and then builds the
+  # previous one. Move to the commit that was pushed (or fail rather than publish the wrong files).
+  command = '[ "$(git rev-parse HEAD)" = "$COMMIT_REF" ] || { git fetch -q --depth 1 https://github.com/alirazabuilds/MagXperience "$COMMIT_REF" && git checkout -q --detach FETCH_HEAD; }'
   # Exit code 0 skips the build. Merges to main are skipped: the live app isn't here, and they use up free credits.
   ignore = '[ "$CONTEXT" = "production" ]'

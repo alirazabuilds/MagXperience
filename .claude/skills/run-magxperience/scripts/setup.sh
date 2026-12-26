@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time setup for running MagXperience locally (cold Linux container or a laptop).
-# - Copies pdf.js, kokoro-js and the ONNX runtime from the npm registry into the
-#   gitignored pdfjs/ and vendor/ folders. On localhost the app loads these instead of
-#   cdn.jsdelivr.net (which sandboxed containers often can't reach).
+# - Copies pdf.js from the npm registry into the gitignored pdfjs/ folder. On localhost the app
+#   loads it instead of cdn.jsdelivr.net (which sandboxed containers often can't reach).
+#   The read-aloud voice needs nothing: the app serves it itself, from voice/.
 # - Makes the test PDFs (magazine, book) and downloads two arXiv papers into test-pdfs/.
 # - Installs Playwright and its Chromium into the gitignored .tools/ if node can't already find them.
 # Needs: node 18+, npm, python3, git, curl (and ffmpeg for mp4 videos; without it they stay .webm).
@@ -14,8 +14,6 @@ cd "$ROOT"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 PDFJS=6.5.438                                   # must match CDN in pdfimport.js
-KOKORO=1.2.1                                    # must match CDN in tts-worker.js
-ORT=1.22.0-dev.20250409-89f8206ba4              # the ONNX runtime that kokoro.web.js 1.2.1 was built against
 
 if [ ! -f pdfjs/pdf.min.mjs ]; then
   echo "== pdf.js $PDFJS"
@@ -23,14 +21,6 @@ if [ ! -f pdfjs/pdf.min.mjs ]; then
   mkdir -p pdfjs
   cp "$TMP"/p/package/build/pdf.min.mjs "$TMP"/p/package/build/pdf.worker.min.mjs pdfjs/
   cp -r "$TMP"/p/package/{wasm,cmaps,standard_fonts,iccs} pdfjs/
-fi
-if [ ! -f vendor/kokoro.web.js ] || [ ! -f vendor/ort/ort-wasm-simd-threaded.wasm ]; then
-  echo "== kokoro-js $KOKORO + onnxruntime-web $ORT"
-  (cd "$TMP" && npm pack --silent "kokoro-js@$KOKORO" "onnxruntime-web@$ORT" >/dev/null \
-     && mkdir k o && tar xzf kokoro-js-*.tgz -C k && tar xzf onnxruntime-web-*.tgz -C o)
-  mkdir -p vendor/ort
-  cp "$TMP"/k/package/dist/kokoro.web.js vendor/
-  cp "$TMP"/o/package/dist/ort-wasm-simd-threaded*.{mjs,wasm} vendor/ort/
 fi
 
 echo "== Playwright + Chromium (the browser the journeys drive)"
