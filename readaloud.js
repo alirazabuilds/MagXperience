@@ -33,7 +33,7 @@ const CRASHED = !!store.get('mag.ttsLoad');
 const CRASHES = (+store.get('mag.ttsCrashes') || 0) + (CRASHED ? 1 : 0);
 if (CRASHED) { store.set('mag.ttsCrashes', String(CRASHES)); store.set('mag.ttsSafe', '1'); store.set('mag.ttsLoad', ''); try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} }
 const SAFE = (navigator.deviceMemory && navigator.deviceMemory <= 4) || store.get('mag.ttsSafe') === '1';
-let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wasm' : (store.get('mag.ttsDevice') || 'auto');
+let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wasm' : (store.get('mag.ttsDevice2') || 'auto');   // a new key: choices saved before Intel graphics were used (mag.ttsDevice) no longer apply
 addEventListener('pagehide', () => { try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} });
 // Three levels, as the Kokoro demo does it: the full voice on the graphics card where the browser offers one; else
 // on the processor (also the full voice: on a 12-core laptop it was faster there than the 8-bit one, 0.87x vs 0.53x
@@ -73,12 +73,19 @@ function grow() {
 }
 // after a few sentences on this device: too slow for the natural voice? Graphics card -> processor -> browser voice
 function judge() {
-  if (BASIC || engine !== 'ready' || document.hidden || !('speechSynthesis' in self) || !speechSynthesis.getVoices().length || store.get('mag.ttsNatural') === '1') return;   // not after 'Try the natural voice'
-  if (pool.some(x => !x.ready) || (S.device === 'wasm' && pool.length < MAXW && speedX() < 1.25)) return;   // still growing
-  const m = stats.made.slice((stats.since || 0) + 1).slice(-6); if (m.length < 5) return;   // the very first can include warm-up
+  const why = t => { stats.judge = t; };
+  if (BASIC) return why('browser voice');
+  if (engine !== 'ready') return why('waiting for the voice');
+  if (!('speechSynthesis' in self) || !speechSynthesis.getVoices().length) return why('off: this browser has no voices of its own');
+  if (store.get('mag.ttsNatural') === '1') return why('off: natural voice chosen in the menu');   // after 'Try the natural voice'
+  if (pool.some(x => !x.ready) || (S.device === 'wasm' && pool.length < MAXW && speedX() < 1.25)) return why('waiting: adding a worker');
+  // only sentences made while the page was in front: a hidden tab is slowed down by the browser
+  const m = stats.made.slice((stats.since || 0) + 1).filter(v => v[3] !== 0).slice(-6);   // the very first can include warm-up
+  if (m.length < 5) return why(`measuring (${m.length} of 5 sentences made with the page in front)`);
   const n = pool.filter(x => x.ready).length, x = n * m.reduce((a, v) => a + v[0], 0) / (m.reduce((a, v) => a + v[1], 0) || 1);
-  if (x >= BASIC_CUT) return;
+  if (x >= BASIC_CUT) return why(`ok (${x.toFixed(2)}x)`);
   if (DEBUG) console.log('[tts] too slow for the natural voice on', S.device, x.toFixed(2) + 'x');
+  why(`too slow (${x.toFixed(2)}x)`);
   if (S.device === 'webgpu') { flashNote('The graphics chip is slow here, so the voice moves to the processor.'); switchDevice('wasm'); return; }
   useBasic(true);
 }
@@ -124,6 +131,7 @@ function speakBasic(it, ep) {
   speechSynthesis.cancel(); speechSynthesis.speak(u);
   remember(it); status(''); ring(''); mediaMeta(it);
 }
+document.addEventListener('visibilitychange', () => { if (document.hidden) for (const x of pool) x.hidAt = performance.now(); });
 function spawn(first) {
   const w = new Worker('tts-worker.js', { type: 'module' });
   const slot = { w, busy: null, ready: false, t0: performance.now() };
@@ -150,7 +158,7 @@ function spawn(first) {
       if (DEBUG && m.pcm) console.log('[tts] made', (m.pcm.length / m.sr).toFixed(1), 's of speech in', Math.round(m.ms), 'ms');
       slot.busy = null;
       if (m.type === 'audio' && slot.key) { remember1(slot.key, m); sayCache.put(slot.key, m); }
-      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot)]); if (stats.made.length > 400) { stats.made.shift(); stats.since = Math.max(0, (stats.since || 0) - 1); } report(); grow(); judge(); }
+      if (m.type === 'audio' && m.ms) { stats.made.push([+(m.pcm.length / m.sr).toFixed(1), +(m.ms / 1000).toFixed(1), pool.indexOf(slot), document.hidden || slot.hidAt > slot.busyAt ? 0 : 1]); if (stats.made.length > 400) { stats.made.shift(); stats.since = Math.max(0, (stats.since || 0) - 1); } report(); grow(); judge(); }
       settle(slot.key, m.type === 'audio' ? m : null);
       const r = waiting.get(m.id); if (r) { waiting.delete(m.id); r(m.type === 'audio' ? m : null); }
       dispatch();
@@ -910,12 +918,13 @@ function report() {
     el.append(b); document.body.append(el);
   }
   const ready = pool.filter(x => x.ready).length, g = stats.gaps.filter(v => v > 400);
-  const last = stats.made.map(([sp, mk, w]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}`).join('\n');
+  const last = stats.made.map(([sp, mk, w, v]) => `  ${sp.toFixed(1)} s of speech made in ${mk.toFixed(1)} s (${(sp / mk).toFixed(2)}×)${ready > 1 ? ' w' + w : ''}${v === 0 ? ' (page hidden)' : ''}`).join('\n');
   el.querySelector('.body').textContent = [
     'Voice report',
     `isolated: ${self.crossOriginIsolated ? 'yes' : 'NO'} · cores: ${HC} · memory: ${navigator.deviceMemory || '?'} GB${stats.power ? ' · ' + stats.power : ''}`,
     `engine: ${BASIC ? "browser voice · " : ''}${engine} · ${S.device || '-'}${stats.gpu ? ' (' + stats.gpu + ')' : ''} · ${stats.model || '-'} · workers: ${ready}/${pool.length} (max ${MAXW}) × ${stats.threads || '-'} threads`,
-    `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'}`,
+    `voice ready in: ${stats.readyMs ? (stats.readyMs / 1000).toFixed(1) + ' s' : '-'} · asked for: ${WANT_DEVICE}`,
+    `level check: ${stats.judge || '-'}${document.hidden ? ' · page hidden now' : ''}`,
     `speed, all workers: ${speedX() ? speedX().toFixed(2) + '× speech' : '-'}`,
     `gaps over 0.4 s: ${g.length} of ${stats.gaps.length} · silence ${(g.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s · longest ${(Math.max(0, ...stats.gaps) / 1000).toFixed(1)} s`,
     `sentences (all ${stats.made.length}):`, last || '  -',
@@ -944,7 +953,7 @@ function info() {
   }
 }
 function switchDevice(d) {
-  store.set('mag.ttsDevice', d); WANT_DEVICE = d;
+  store.set('mag.ttsDevice2', d); WANT_DEVICE = d;
   // hold the place and stop playback first, so nothing below reads as a failed sentence and skips ahead
   const it = S.cur, wi = S.on ? currentWord() : 0;
   S.epoch++; stopSource();
