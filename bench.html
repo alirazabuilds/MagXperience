@@ -44,10 +44,11 @@ let env = {};
 function worker(opts) {
   return new Promise((res, rej) => {
     const w = new Worker('tts-worker.js', { type: 'module' }), t0 = T(), waits = new Map(); let id = 0, info = null;
-    const to = setTimeout(() => rej(new Error('the voice did not load within 3 minutes')), 180000);
+    const fail = err => { clearTimeout(to); w.terminate(); rej(err); };   // a setup that never loads must not keep running beside the next
+    const to = setTimeout(() => fail(new Error('the voice did not load within 3 minutes')), 180000);
     w.onmessage = e => { const m = e.data;
       if (m.type === 'ready') { clearTimeout(to); info = m; res({ w, info, loadMs: T() - t0, say }); }
-      else if (m.type === 'error') { clearTimeout(to); rej(new Error(m.message)); }
+      else if (m.type === 'error') fail(new Error(m.message));
       else if (m.type === 'audio' || m.type === 'fail') { const r = waits.get(m.id); waits.delete(m.id); r && r(m); } };
     const say = text => new Promise(r => { const i = ++id; const t = T(); waits.set(i, m => r(m.type === 'audio' ? { pcm: m.pcm, sr: m.sr, ms: T() - t } : { err: m.message })); w.postMessage({ type: 'gen', id: i, text, voice: VOICE, speed: 1, device: opts.device, safe: opts.safe, threads: opts.threads }); });
     w.postMessage({ type: 'load', device: opts.device, safe: opts.safe, threads: opts.threads });
