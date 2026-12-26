@@ -33,14 +33,16 @@ const CRASHED = !!store.get('mag.ttsLoad');
 const CRASHES = (+store.get('mag.ttsCrashes') || 0) + (CRASHED ? 1 : 0);
 if (CRASHED) { store.set('mag.ttsCrashes', String(CRASHES)); store.set('mag.ttsSafe', '1'); store.set('mag.ttsLoad', ''); try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} }
 const SAFE = (navigator.deviceMemory && navigator.deviceMemory <= 4) || store.get('mag.ttsSafe') === '1';
-let WANT_DEVICE = /[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wasm' : (store.get('mag.ttsDevice2') || 'auto');   // a new key: choices saved before Intel graphics were used (mag.ttsDevice) no longer apply
+const raTestQ = (() => { try { return location.search + '&' + (sessionStorage.getItem('mag.testq') || ''); } catch (e) { return location.search; } })();   // test switches (see index.html)
+let WANT_DEVICE = (/[?&]ttsdevice=(webgpu|wasm)\b/.exec(raTestQ) || [])[1] ||   // ?ttsdevice=… for a test, not saved
+  (/[?&]tts=wasm\b/.test(location.search) || SAFE || MOBILE ? 'wasm' : (store.get('mag.ttsDevice2') || 'auto'));   // a new key: choices saved before Intel graphics were used (mag.ttsDevice) no longer apply
 addEventListener('pagehide', () => { try { localStorage.removeItem('mag.ttsLoad'); } catch (e) {} });
 // Three levels, as the Kokoro demo does it: the full voice on the graphics card where the browser offers one; else
 // on the processor (also the full voice: on a 12-core laptop it was faster there than the 8-bit one, 0.87x vs 0.53x
 // speech; the 8-bit one is kept for computers short of memory); and where even that is too slow, so the natural
 // voice would pause between sentences, this browser's own voice (instant, less natural). Which level a device needs
 // is measured on its first sentences (judge) and remembered; the voice menu can try the natural voice again.
-const BASIC_CUT = +(/[?&]ttscut=([\d.]+)/.exec(location.search) || [])[1] || 0.9;   // speed (x speech) below which the natural voice can't keep up
+const BASIC_CUT = +(/[?&]ttscut=([\d.]+)/.exec(raTestQ) || [])[1] || 0.9;   // speed (x speech) below which the natural voice can't keep up
 let BASIC = 'speechSynthesis' in self && (store.get('mag.ttsBasic') === '1' || !self.WebAssembly ||
   (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) || (navigator.deviceMemory && navigator.deviceMemory <= 2));
 if ('speechSynthesis' in self) { speechSynthesis.getVoices(); speechSynthesis.addEventListener?.('voiceschanged', () => speechSynthesis.getVoices()); }
@@ -953,7 +955,7 @@ function info() {
   }
 }
 function switchDevice(d) {
-  store.set('mag.ttsDevice2', d); WANT_DEVICE = d;
+  store.set('mag.ttsDevice2', d); WANT_DEVICE = d; S.device = '';
   // hold the place and stop playback first, so nothing below reads as a failed sentence and skips ahead
   const it = S.cur, wi = S.on ? currentWord() : 0;
   S.epoch++; stopSource();

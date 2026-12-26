@@ -1403,7 +1403,7 @@ function update(dt) {
 function frame(now) {
   const dt = (now - last) / 1000; last = now;
   const moving = update(dt);
-  if (moving || dirty) { render(); dirty = false; }
+  if (moving || dirty || (hlDirty && now - lastHlDraw >= 1000 / HL_FPS - 2)) { render(); dirty = false; hlDirty = false; lastHlDraw = now; }
   requestAnimationFrame(frame);
 }
 
@@ -2119,7 +2119,13 @@ if (REC) {
 } else requestAnimationFrame(frame);
 window.__api = { MAG, flip, goTo, setZoom, togglePanel, closePanels, view, worldToScreen, H2, links: () => LINKS, PAGE_H, settledSpread };
 // hooks for read-aloud (readaloud.js)
-function setHighlight(h) { hl.on = !!h; if (h) { hl.bands = h.bands; hl.word = h.word; hl.a = h.a; hl.wa = h.wa; } dirty = true; wake(); }
+// While listening the highlight changes nearly every frame. Redrawing the whole page that often keeps the graphics
+// chip (and, without one, the processor) busy that the voice needs, so highlight-only changes are drawn at most
+// HL_FPS times a second; anything else (a page turn, a zoom) still draws every frame.
+const appTestQ = (() => { try { return location.search + '&' + (sessionStorage.getItem('mag.testq') || ''); } catch (e) { return location.search; } })();   // test switches (see index.html)
+const HL_FPS = +(/[?&]hlfps=(\d+)/.exec(appTestQ) || [])[1] || 30;
+let hlDirty = false, lastHlDraw = 0;
+function setHighlight(h) { const was = hl.on; hl.on = !!h; if (h) { hl.bands = h.bands; hl.word = h.word; hl.a = h.a; hl.wa = h.wa; } if (!h || !was) dirty = true; else hlDirty = true; wake(); }
 window.__read = { MAG, LAST, guide, view, turns, flip, worldToScreen, pageRectWorld, pagesOfSpread, targetSpread, settledSpread,
   stopsForSpread, applyStop, guideStart, guideStop, regions: () => REGIONS, prefs, setGuided, anyPanel, setHighlight, figsFor, prefetchFigs,
   busy: () => turns.length > 0 || pointer.down, touches: () => ({ n: touchPts.size, pinch: !!pinch, down: pointer.down }) };
