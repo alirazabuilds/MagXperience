@@ -88,7 +88,9 @@ async function pair(name, opts) {   // two voice workers at once: total speed
   $('status').textContent = 'Testing: ' + name + '…';
   let a, b;
   try {
-    [a, b] = await Promise.all([worker(opts), worker(opts)]);
+    // keep each worker as soon as it is up, so a failure of the other still lets both be stopped below
+    const pa = worker(opts).then(v => (a = v)), pb = worker(opts).then(v => (b = v));
+    await Promise.all([pa, pb]).catch(async e => { await Promise.allSettled([pa, pb]); throw e; });
     await Promise.all([a.say(S1), b.say(S1)]);
     const t = T(); const [oa, ob] = await Promise.all([a.say(S2), b.say(S2)]); const ms = T() - t;
     const x = (secs(oa) + secs(ob)) * 1000 / ms;
